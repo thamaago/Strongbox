@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Internet hanya untuk sinkronisasi Drive opsional. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- TIDAK ada READ/WRITE_EXTERNAL_STORAGE: vault & cadangan tetap di sandbox. -->
+    <!-- TIDAK ada BIND_GET_INSTALL_REFERRER_SERVICE / izin iklan. -->
+
+    <application
+        android:name=".PocketApp"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <!-- allowBackup=false (anti-temuan #1/#8): blob terbungkus pun tak ikut
+             ADB backup. Vault hanya berpindah lewat sinkronisasi Drive sadar-enkripsi. -->
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Layar internal untuk autofill: membuka vault (BiometricPrompt) lalu
+             mengembalikan dataset HANYA untuk sumber terverifikasi. exported=false. -->
+        <activity
+            android:name=".UnlockAndFillActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Menyimpan kredensial dari form (autofill onSaveRequest) → unlock + insert. -->
+        <activity
+            android:name=".SaveCredentialActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- AutofillService dengan binding paket/domain (anti-temuan #2).
+             Dilindungi izin sistem; hanya OS yang boleh bind. API 26+. -->
+        <service
+            android:name=".PocketAutofillService"
+            android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/autofill_service" />
+        </service>
+
+    </application>
+</manifest>
+
+<!--
+  Catatan keamanan manifest:
+  - allowBackup="false" + fullBackupContent="false" + dataExtractionRules kosong
+    => prefs (blob terbungkus) dan DB tidak diekstrak ke cadangan perangkat.
+  - Tidak ada android:debuggable (rilis), tidak ada usesCleartextTraffic.
+  - Tidak ada provider Firebase/Crashlytics/Measurement (telemetri opt-in di kode).
+  - PocketApp.onCreate TIDAK menginisialisasi DB diam-diam; DB dibuka hanya
+    setelah unlock (anti-temuan #7).
+-->
