@@ -1,0 +1,31 @@
+// pocket.gradle — di-apply ke android/app/build.gradle oleh scripts/apply-native.mjs.
+// Menyimpan semua dependensi native kustom + opsi Kotlin di satu tempat agar
+// penambalan build.gradle yang di-generate Capacitor tetap minimal & stabil.
+
+android {
+    // AGP 8 / Capacitor 6 memakai Java 17.
+    kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    // Database terenkripsi
+    implementation "net.zetetic:android-database-sqlcipher:4.5.4"
+    implementation "androidx.sqlite:sqlite:2.4.0"
+
+    // Biometrik + Keystore
+    implementation "androidx.biometric:biometric:1.1.0"
+    implementation "androidx.fragment:fragment-ktx:1.8.2"
+    implementation "androidx.core:core-ktx:1.13.1"
+
+    // KDF memory-hard
+    implementation "com.lambdapioneer.argon2kt:argon2kt:1.5.0"
+
+    // PublicSuffix (eTLD+1) + Digital Asset Links + Drive REST
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+
+    // Google Sign-In + token Drive
+    implementation "com.google.android.gms:play-services-auth:21.2.0"
+
+    // Backup terjadwal latar belakang
+    implementation "androidx.work:work-runtime-ktx:2.9.1"
+}

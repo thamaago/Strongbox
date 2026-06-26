@@ -1,0 +1,23 @@
+# deps & build
+node_modules/
+dist/
+
+# Capacitor-generated native project (di-scaffold ulang oleh CI)
+/android/
+/ios/
+
+# Gradle / Android
+.gradle/
+**/build/
+*.apk
+*.aab
+*.keystore
+*.jks
+local.properties
+
+# misc
+.DS_Store
+*.log
+.env
+.idea/
+.vscode/

@@ -1,0 +1,85 @@
+// scripts/apply-native.mjs
+// Menyalin file native kustom ke project Android yang di-generate `npx cap add android`,
+// lalu menambal Gradle seminimal mungkin untuk mengaktifkan Kotlin + dependensi.
+// Idempotent: aman dijalankan ulang.
+
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+
+const ROOT = process.cwd();
+const NATIVE = path.join(ROOT, 'native');
+const ANDROID = path.join(ROOT, 'android');
+const PKG_PATH = path.join('com', 'securepocket', 'vault');
+const JAVA_DIR = path.join(ANDROID, 'app', 'src', 'main', 'java', PKG_PATH);
+const RES_XML = path.join(ANDROID, 'app', 'src', 'main', 'res', 'xml');
+const KOTLIN_VERSION = '1.9.24';
+
+const log = (m) => console.log(`[apply-native] ${m}`);
+
+async function exists(p) { try { await fs.access(p); return true; } catch { return false; } }
+async function copyDir(src, dst) {
+  await fs.mkdir(dst, { recursive: true });
+  for (const e of await fs.readdir(src, { withFileTypes: true })) {
+    const s = path.join(src, e.name); const d = path.join(dst, e.name);
+    if (e.isDirectory()) await copyDir(s, d);
+    else await fs.copyFile(s, d);
+  }
+}
+
+async function patchFile(file, label, transform) {
+  const before = await fs.readFile(file, 'utf8');
+  const after = transform(before);
+  if (after !== before) { await fs.writeFile(file, after); log(`patched ${label}`); }
+  else log(`${label} already patched / no change`);
+}
+
+async function main() {
+  if (!(await exists(ANDROID))) throw new Error('android/ belum ada — jalankan `npx cap add android` dulu.');
+
+  // 1) Kotlin sources → package dir; hapus MainActivity.java bawaan.
+  await fs.mkdir(JAVA_DIR, { recursive: true });
+  await copyDir(path.join(NATIVE, 'java', PKG_PATH), JAVA_DIR);
+  const genMain = path.join(JAVA_DIR, 'MainActivity.java');
+  if (await exists(genMain)) { await fs.rm(genMain); log('removed generated MainActivity.java'); }
+  log('copied Kotlin sources');
+
+  // 2) AndroidManifest + res/xml
+  await fs.copyFile(path.join(NATIVE, 'AndroidManifest.xml'),
+    path.join(ANDROID, 'app', 'src', 'main', 'AndroidManifest.xml'));
+  await copyDir(path.join(NATIVE, 'res', 'xml'), RES_XML);
+  log('copied manifest + res/xml');
+
+  // 3) variables.gradle: biarkan default Capacitor 6 (minSdk 23 — floor library
+  //    capacitor-android, compileSdk 34, targetSdk 34). Tidak ditambal agar
+  //    kompatibel dengan AGP 8.2 bawaan Capacitor 6.
+
+  // 4) root build.gradle → tambah classpath Kotlin Gradle plugin.
+  const rootGradle = path.join(ANDROID, 'build.gradle');
+  await patchFile(rootGradle, 'android/build.gradle (kotlin classpath)', (s) => {
+    if (s.includes('kotlin-gradle-plugin')) return s;
+    return s.replace(
+      /(classpath\s+['"]com\.android\.tools\.build:gradle:[^'"]+['"])/,
+      `$1\n        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:${KOTLIN_VERSION}"`,
+    );
+  });
+
+  // 5) app/build.gradle → apply plugin Kotlin + apply from pocket.gradle.
+  const appGradle = path.join(ANDROID, 'app', 'build.gradle');
+  await patchFile(appGradle, 'app/build.gradle (kotlin + deps)', (s) => {
+    let out = s;
+    if (!out.includes("org.jetbrains.kotlin.android")) {
+      out = out.replace(
+        /(apply plugin:\s*['"]com\.android\.application['"])/,
+        `$1\napply plugin: 'org.jetbrains.kotlin.android'`,
+      );
+    }
+    if (!out.includes('native/pocket.gradle')) {
+      out += `\napply from: "${'${rootDir}'}/../native/pocket.gradle"\n`;
+    }
+    return out;
+  });
+
+  log('done.');
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

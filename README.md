@@ -1,0 +1,191 @@
+# Secure Pocket — Rebuild
+
+Password manager hasil rancang-ulang dari audit Pocket v2.0. Stack: **React + Vite + Capacitor** dengan plugin native keamanan. Setiap temuan audit dipetakan ke perbaikan konkret.
+
+## Struktur
+
+```
+secure-pocket/
+├─ ARCHITECTURE.md                 ← blueprint lengkap (hierarki kunci, threat model, backward-compat)
+├─ README.md                       ← dokumen ini
+├─ index.html · main.tsx · vite/ts/package/capacitor config  ← proyek siap build
+├─ android/                        ← native (Kotlin) + resources + manifest
+│  ├─ AndroidManifest.xml          ← allowBackup=false, autofill, tanpa telemetri
+│  ├─ MainActivity.kt              ← FLAG_SECURE + registrasi plugin
+│  ├─ PocketApp.kt                 ← Application; TIDAK buka DB diam-diam
+│  ├─ VaultCryptoPlugin.kt         ← KDF, Keystore-wrap DEK, AES-GCM, migrasi v2
+│  ├─ SqlCipherPlugin.kt           ← DB terenkripsi keyed-by-DEK (open/rekey/query)
+│  ├─ PocketAutofillService.kt     ← autofill terikat paket/domain (fill + save)
+│  ├─ BiometricVaultOpener.kt      ← unlock biometrik → buka DB (dipakai fill & save)
+│  ├─ UnlockAndFillActivity.kt     ← unlock→isi dataset utk sumber terverifikasi
+│  ├─ SaveCredentialActivity.kt    ← simpan kredensial dari form (onSaveRequest)
+│  ├─ DigitalAssetLinksVerifier.kt ← verifikasi app↔domain (assetlinks.json + cache)
+│  ├─ DriveSync.kt                 ← inti upload/restore Drive (dipakai plugin & worker)
+│  ├─ DriveBackupPlugin.kt         ← antarmuka Drive + jadwal auto-backup
+│  ├─ BackupWorker.kt              ← backup periodik latar belakang (WorkManager)
+│  ├─ LocalBackupPlugin.kt         ← ekspor/impor .pocketvault terenkripsi (SAF)
+│  ├─ UnlockAndFillActivity.kt     ← unlock→isi dataset utk sumber terverifikasi
+│  └─ res/xml/                     ← autofill_service.xml, data_extraction_rules.xml
+└─ src/
+   ├─ main.tsx                     ← entry React
+   ├─ i18n/
+   │  ├─ strings.ts                ← kamus id + en
+   │  └─ i18n.ts                   ← store ringan + hook useT + persistensi
+   ├─ services/
+   │  ├─ vaultCrypto.ts            ← antarmuka plugin crypto (typed)
+   │  ├─ VaultService.ts           ← orkestrasi setup/unlock/lock/auto-lock/migrasi
+   │  ├─ db.ts                      ← antarmuka DB + skema bermigrasi (tanpa drop)
+   │  ├─ VaultRepository.ts        ← entitas + CRUD
+   │  ├─ passwordGenerator.ts      ← generator CSPRNG + entropi
+   │  └─ clipboard.ts              ← salin dengan auto-clear rahasia
+   └─ ui/
+      ├─ theme.css                 ← token "Strongbox" (grafit + brass, mono kredensial)
+      ├─ App.tsx                   ← lock gate + auto-lock + init clipboard
+      ├─ UnlockScreen.tsx          ← setup/unlock/biometrik + seal signature
+      ├─ Dashboard.tsx             ← cari + daftar + kunci + nav
+      ├─ EntryEditor.tsx           ← detail/ubah + ungkap/salin (auto-clear)
+      ├─ GeneratorScreen.tsx       ← generator password
+      └─ Settings.tsx              ← biometrik · ganti password · auto-lock · clipboard
+```
+
+## Status
+
+| Lapisan | Status |
+|---|---|
+| Hierarki kunci (DEK acak, password-wrap, Keystore-wrap) | ✅ implementasi referensi |
+| DB SQLCipher keyed-by-DEK + skema bermigrasi | ✅ |
+| Migrasi data v2.0 → skema baru | ✅ alur lengkap (rekey + hapus password lama) |
+| Autofill terikat domain/paket | ✅ |
+| Autofill: PublicSuffix (eTLD+1) + Digital Asset Links (app↔domain) | ✅ |
+| Autofill unlock→fill (UnlockAndFillActivity, biometrik) | ✅ |
+| FLAG_SECURE / allowBackup=false / no-telemetry | ✅ |
+| UI (unlock, dashboard, editor, generator, settings) | ✅ fungsional |
+| Scaffolding proyek (Vite/TS/Capacitor) — siap build | ✅ |
+| Clipboard auto-clear rahasia | ✅ |
+| Pengaturan (biometrik · ganti password · auto-lock · clipboard) | ✅ |
+| i18n Indonesia/Inggris (semua layar + pemilih bahasa) | ✅ |
+| Manajemen grup (filter chips · pemilih di editor · kelola: buat/rename/hapus aman) | ✅ |
+| Argon2id (primary, deskriptor KDF tersimpan; PBKDF2 fallback) | ✅ |
+| Sinkronisasi Drive (file SQLCipher → scope drive.file, integritas SHA-256, lintas-perangkat) | ✅ ⚙️ butuh OAuth client config |
+| Autofill simpan (onSaveRequest → SaveCredentialActivity, biometrik) | ✅ |
+| Backup otomatis terjadwal (WorkManager, latar belakang tanpa unlock) | ✅ |
+| Status backup di UI (state WorkManager + waktu/hasil run terakhir) | ✅ |
+| Backup file lokal terenkripsi (ekspor/impor .pocketvault via SAF) | ✅ |
+| Optimasi memori (Argon2 bertingkat, pragma SQLCipher, backup streaming) + minSdk 21 | ✅ |
+
+## Dependensi
+
+**JS** (`npm i`):
+```
+@capacitor/core @capacitor/preferences @capacitor/app @capacitor/clipboard
+```
+**Android** (`app/build.gradle`):
+```gradle
+implementation "net.zetetic:android-database-sqlcipher:4.5.4"
+implementation "androidx.sqlite:sqlite:2.4.0"
+implementation "androidx.biometric:biometric:1.1.0"
+implementation "com.lambdapioneer.argon2kt:argon2kt:1.5.0"  // Argon2id (KDF primary)
+implementation "com.squareup.okhttp3:okhttp:4.12.0"        // PublicSuffix eTLD+1 + Digital Asset Links
+implementation "com.google.android.gms:play-services-auth:21.2.0"  // Google Sign-In + Drive token
+implementation "androidx.work:work-runtime-ktx:2.9.1"      // backup otomatis terjadwal
+```
+`MainActivity` extends `BridgeActivity` dan harus berupa `FragmentActivity`
+(BridgeActivity sudah memenuhi) agar BiometricPrompt bekerja.
+
+## Wiring singkat
+
+1. `npm create vite@latest` (React+TS) → `npx cap add android`.
+2. Salin `src/` ke proyek; entry: `createRoot(...).render(<App/>)`.
+3. Salin file `android/` ke `app/src/main/java/com/securepocket/vault/`
+   dan `res/xml/`, lalu pakai `AndroidManifest.xml`.
+4. Tambah dependensi gradle di atas; sync.
+5. `npm run build && npx cap sync && npx cap run android`.
+
+### Migrasi dari v2.0 (penting)
+Migrasi membaca prefs/DB lama milik aplikasi v2.0. Karena data SharedPreferences
+bersifat per-`applicationId`, migrasi HANYA berfungsi bila build ini dirilis sebagai
+**upgrade in-place** dengan `applicationId` yang sama seperti v2.0
+(`com.passwordmanager.pocket`), meski package kode Kotlin berbeda. Pada instalasi
+baru (tanpa penanda v2.0), `detectV2()` mengembalikan false → langsung mode setup.
+
+### Sinkronisasi Drive — konfigurasi OAuth (wajib agar sign-in jalan)
+1. Google Cloud Console → buat project, aktifkan **Drive API**.
+2. Buat **OAuth Client ID (Android)**: isi package `com.securepocket.vault` + **SHA-1** signing key (debug & rilis).
+3. Layar persetujuan OAuth: tambahkan scope `.../auth/drive.file`.
+4. Tanpa langkah ini, `signIn()` gagal. Hanya file `app.db` terenkripsi + blob
+   pembungkus DEK (tak berguna tanpa master password) yang diunggah.
+
+## Kompatibilitas perangkat & memori (Android lawas)
+
+**SDK (default Capacitor 6 — `android/variables.gradle`):**
+```gradle
+minSdkVersion    = 23   // floor library capacitor-android (Android 6.0+, >99% perangkat)
+compileSdkVersion = 34
+targetSdkVersion  = 34
+```
+> Capacitor 6 mematok minSdk 23, jadi itu lantai praktisnya (menjangkau Android 6.0
+> ke atas — tetap "lawas", rilis 2015). Kode degradasi <23 dipertahankan sebagai
+> pengaman, namun pada 23+ biometrik + Keystore selalu tersedia.
+
+**Ramah RAM & perangkat lawas:**
+- **Argon2id bertingkat** menurut RAM total: 64 MiB (≥3 GB) · 32 MiB (1.5–3 GB) · **16 MiB**
+  (<1.5 GB / `isLowRamDevice` / lawas). Memori KDF hanya transien per-unlock.
+- **SQLCipher hemat memori**: `cache_size=-1500` (~1.5 MB), `mmap_size=0` (tanpa memetakan
+  file ke RAM), `temp_store=FILE`. DB ditutup saat auto-lock/background.
+- **Backup streaming**: upload/restore Drive & ekspor/impor lokal mengalirkan berkas
+  per-8 KB sambil menghitung SHA-256 — seluruh `app.db` TIDAK pernah ditahan di ByteArray.
+- **UI ringan**: daftar hanya memuat id/judul/domain; nilai field & rahasia dimuat saat
+  entri dibuka, lalu dilepas.
+- **Degradasi anggun**: kode menangani API <23 (password-only, tanpa Keystore-wrap),
+  namun karena Capacitor 6 mematok minSdk 23, jalur itu tak terpakai di praktik —
+  semua perangkat target mendukung biometrik + Keystore. Detail di ARCHITECTURE §4.
+
+## Build APK (GitHub Actions)
+
+Repo ini **tidak** menyimpan project Android yang di-generate (`/android` di-`.gitignore`).
+CI men-scaffold-nya tiap kali lalu menumpangkan (overlay) kode native kustom.
+
+Struktur:
+```
+native/                         ← sumber native kustom (overlay)
+  AndroidManifest.xml
+  pocket.gradle                 ← dependensi native + kotlinOptions
+  java/com/securepocket/vault/  ← 13 berkas Kotlin (plugin, service, activity)
+  res/xml/                      ← autofill_service, data_extraction_rules
+scripts/apply-native.mjs        ← menyalin overlay + menambal Gradle (Kotlin + deps)
+.github/workflows/build-apk.yml ← pipeline build
+```
+
+Alur workflow (`.github/workflows/build-apk.yml`):
+1. `npm ci` → `npm run build` (Vite → `dist/`).
+2. `npx cap add android` lalu `npx cap sync android` (scaffold + salin web/plugin).
+3. `node scripts/apply-native.mjs` — salin `native/**` ke project, hapus `MainActivity.java`
+   bawaan, aktifkan plugin Kotlin, dan `apply from native/pocket.gradle`.
+4. `./gradlew assembleDebug` → unggah artefak **`pocket-debug-apk`**.
+
+Jalankan: push ke `main` atau **Actions → Build APK → Run workflow**. Unduh APK dari
+artefak run. (APK debug sudah ditandatangani debug-key → bisa langsung dipasang.)
+
+**Build lokal** sama perscara: `npm ci && npm run build && npx cap add android &&
+npx cap sync android && node scripts/apply-native.mjs && (cd android && ./gradlew assembleDebug)`.
+
+Untuk **APK rilis bertanda tangan**, simpan keystore + kredensial sebagai GitHub Secrets
+dan aktifkan job rilis yang dikomentari di akhir workflow.
+
+## Cara tiap temuan audit diperbaiki
+
+Lihat `ARCHITECTURE.md` §3 untuk tabel pemetaan lengkap. Ringkas:
+master password tak pernah disimpan (#1) · autofill terikat sumber (#2) ·
+zero-log rahasia (#3) · FLAG_SECURE (#4) · skema tanpa drop (#5) ·
+telemetri opt-in (#6) · auto-lock + DEK zeroize (#7) · restore di sandbox (#8) ·
+minSdk 23 + degradasi anggun (#9).
+
+## Catatan keamanan operasional
+
+- DEK/KEK/master password tidak pernah menyeberang ke webview/JS. JS hanya
+  memegang blob terbungkus + `sqlcipherKeyHex` sesaat (diteruskan ke plugin DB).
+- Teks kredensial di UI `user-select` dimatikan secara default; diaktifkan hanya
+  saat diungkap eksplisit.
+- Sebelum produksi: pasang Argon2id, verifier Digital Asset Links + PublicSuffix
+  untuk autofill, dan tinjau ulang kebijakan clipboard (auto-clear setelah N detik).
+```
