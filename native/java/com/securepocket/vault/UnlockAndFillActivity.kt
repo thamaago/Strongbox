@@ -117,11 +117,24 @@ class UnlockAndFillActivity : FragmentActivity() {
 
     private fun readCred(db: SQLiteDatabase, id: String, title: String): Cred {
         var username: String? = null; var password: String? = null
-        db.rawQuery("SELECT label,value,secret FROM fields WHERE entry_id=? ORDER BY position", arrayOf(id))
+        // Kolom `kind` ditambahkan migrasi v2 (dijalankan JS saat app dibuka).
+        // Autofill bisa berjalan SEBELUM migrasi pasca-update, jadi deteksi dulu.
+        val hasKind = db.rawQuery("PRAGMA table_info(fields)", null).use { c ->
+            var f = false
+            while (c.moveToNext()) if (c.getString(1) == "kind") { f = true; break }
+            f
+        }
+        val sql = if (hasKind)
+            "SELECT label,value,secret,kind FROM fields WHERE entry_id=? ORDER BY position"
+        else
+            "SELECT label,value,secret,'text' AS kind FROM fields WHERE entry_id=? ORDER BY position"
+        db.rawQuery(sql, arrayOf(id))
             .use { fc ->
                 while (fc.moveToNext()) {
                     val label = fc.getString(0).lowercase()
                     val v = fc.getString(1); val secret = fc.getInt(2) == 1
+                    val kind = fc.getString(3) ?: "text"
+                    if (kind == "totp") continue  // kode 2FA BUKAN password login
                     if (secret && password == null) password = v
                     else if (!secret && username == null &&
                         (label.contains("user") || label.contains("email") || label.contains("login"))) username = v

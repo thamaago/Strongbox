@@ -32,6 +32,9 @@ const KEYS = {
   lastBackupStatus: 'vault.lastBackupStatus',
   autoBackup: 'vault.autoBackup',
   autoBackupHours: 'vault.autoBackupHours',
+  recSalt: 'vault.recSalt',
+  recWrap: 'vault.recWrap',
+  recKdf: 'vault.recKdf',
 } as const;
 
 // Old v2.0 prefs (untuk migrasi)
@@ -143,6 +146,8 @@ class VaultServiceImpl {
 
   async lock(): Promise<void> {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    if (this.warnTimer) { clearTimeout(this.warnTimer); this.warnTimer = undefined; }
+    this.emitWarn(null);
     await this.closeDatabase();
     await VaultCrypto.lock();
     this.emit(false);
@@ -153,8 +158,22 @@ class VaultServiceImpl {
   /** Panggil dari handler interaksi UI untuk menunda auto-lock. */
   notifyActivity() { this.resetIdleTimer(); }
 
+  /** Peringatan pra-lock: cb menerima deadline (ms epoch) atau null (batal). */
+  onLockWarning(cb: (deadline: number | null) => void): () => void {
+    this.warnListeners.add(cb);
+    return () => this.warnListeners.delete(cb);
+  }
+  private warnListeners = new Set<(d: number | null) => void>();
+  private warnTimer: ReturnType<typeof setTimeout> | undefined;
+  private emitWarn(d: number | null) { for (const l of this.warnListeners) l(d); }
+
   private resetIdleTimer() {
     if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.warnTimer) clearTimeout(this.warnTimer);
+    this.emitWarn(null); // interaksi baru → sembunyikan peringatan
+    // Jendela peringatan: 1/3 durasi, dijepit 5–20 dtk.
+    const warnMs = Math.max(5_000, Math.min(20_000, Math.floor(this.autoLockMs / 3)));
+    this.warnTimer = setTimeout(() => this.emitWarn(Date.now() + warnMs), this.autoLockMs - warnMs);
     this.idleTimer = setTimeout(() => { void this.lock(); }, this.autoLockMs);
   }
 
@@ -198,6 +217,50 @@ class VaultServiceImpl {
     this.emit(true);
   }
 
+  // ───────────────── lupa master password ─────────────────
+
+  /** Buat/perbarui kunci pemulihan. Mengembalikan kunci untuk ditampilkan SEKALI. */
+  async createRecoveryKey(): Promise<string> {
+    if (!(await this.isUnlocked())) throw new Error('vault_locked');
+    const r = await VaultCrypto.createRecoveryKey();
+    await Preferences.set({ key: KEYS.recSalt, value: r.salt });
+    await Preferences.set({ key: KEYS.recWrap, value: r.wrap });
+    await Preferences.set({ key: KEYS.recKdf, value: r.kdf });
+    return r.recoveryKey;
+  }
+
+  async hasRecoveryKey(): Promise<boolean> {
+    return !!(await Preferences.get({ key: KEYS.recWrap })).value;
+  }
+
+  /** Hapus prefs kunci pemulihan (mis. setelah restore: DEK berubah → jadi tak valid). */
+  private async clearRecoveryPrefs(): Promise<void> {
+    await Preferences.remove({ key: KEYS.recSalt });
+    await Preferences.remove({ key: KEYS.recWrap });
+    await Preferences.remove({ key: KEYS.recKdf });
+  }
+
+  /** Buka vault dengan kunci pemulihan (lalu pengguna set master password baru). */
+  async unlockWithRecovery(recoveryKey: string): Promise<void> {
+    const salt = (await Preferences.get({ key: KEYS.recSalt })).value;
+    const wrap = (await Preferences.get({ key: KEYS.recWrap })).value;
+    const kdf = (await Preferences.get({ key: KEYS.recKdf })).value;
+    if (!salt || !wrap || !kdf) throw new Error('no_recovery_key');
+    const r = await VaultCrypto.unlockWithRecovery({ recoveryKey, salt, wrap, kdf });
+    await this.openDatabase(r.sqlcipherKeyHex);
+    this.emit(true);
+  }
+
+  /** Hapus total vault: wipe native + bersihkan SEMUA prefs → kembali ke setup. */
+  async resetVault(): Promise<void> {
+    try { await this.closeDatabase(); } catch { /* mungkin sudah tertutup */ }
+    await VaultCrypto.wipeVault();
+    for (const k of Object.values(KEYS)) {
+      try { await Preferences.remove({ key: k }); } catch { /* noop */ }
+    }
+    this.emit(false);
+  }
+
   // ───────────────── sinkronisasi Drive ─────────────────
 
   async driveStatus(): Promise<DriveStatus> { return DriveBackup.status(); }
@@ -236,6 +299,7 @@ class VaultServiceImpl {
     // Aman menimpa saat DB masih terbuka: jurnal mode delete + mmap=0, plugin menulis
     // ke temp lalu rename (koneksi lama memegang inode lama; unlock berikutnya buka file baru).
     const r = await DriveBackup.restore();
+    await this.clearRecoveryPrefs();   // DEK berubah → kunci pemulihan lama tak valid
     await this.lock();
     this.emit(false);
     return { time: r.time, size: r.size };
@@ -267,6 +331,7 @@ class VaultServiceImpl {
     // Pemilih berkas SAF bisa dibatalkan pengguna → JANGAN kunci lebih dulu,
     // agar pembatalan tidak men-logout. Kunci hanya setelah impor sukses.
     const r = await LocalBackup.import();
+    await this.clearRecoveryPrefs();   // DEK berubah → kunci pemulihan lama tak valid
     await this.lock();
     this.emit(false);
     return { size: r.size };

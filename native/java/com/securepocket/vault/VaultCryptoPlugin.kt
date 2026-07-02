@@ -239,6 +239,86 @@ class VaultCryptoPlugin : Plugin() {
         call.resolve(JSObject().put("isV2", hasOldPref))
     }
 
+    // ──────────────────── Kunci pemulihan (lupa master password) ────────────────────
+
+    /**
+     * Buat kunci pemulihan: kredensial alternatif (entropi 160-bit) yang JUGA
+     * membungkus DEK. Disimpan pengguna di tempat aman; bila master password lupa,
+     * vault tetap bisa dibuka dengan kunci ini lalu master password di-set ulang.
+     * Harus dipanggil saat vault terbuka.
+     */
+    @PluginMethod
+    fun createRecoveryKey(call: PluginCall) {
+        val dek = unlockedDek ?: return call.reject("vault_locked")
+        val keyStr = base32(randomBytes(20))            // 32 char base32 (Crockford)
+        val salt = randomBytes(SALT_LEN)
+        val kdf = chooseKdfDescriptor()
+        val pw = normalizeRecovery(keyStr).toCharArray()
+        var kek: ByteArray? = null
+        try {
+            kek = deriveKek(pw, salt, kdf)
+            val wrap = aesGcmEncrypt(kek, dek)
+            call.resolve(JSObject()
+                .put("recoveryKey", groupKey(keyStr))   // tampilan XXXX-XXXX-…
+                .put("salt", b64(salt)).put("wrap", b64(wrap)).put("kdf", kdf))
+        } catch (e: Exception) { call.reject("recovery_create_failed: ${e.message}") }
+        finally { zero(pw); zero(kek) }
+    }
+
+    /** Buka vault dengan kunci pemulihan (untuk reset master password). */
+    @PluginMethod
+    fun unlockWithRecovery(call: PluginCall) {
+        val key = call.getString("recoveryKey") ?: return call.reject("recoveryKey required")
+        val salt = unb64(call.getString("salt") ?: return call.reject("salt required"))
+        val wrap = unb64(call.getString("wrap") ?: return call.reject("wrap required"))
+        val kdf = call.getString("kdf") ?: return call.reject("kdf required")
+        val pw = normalizeRecovery(key).toCharArray()
+        var kek: ByteArray? = null
+        var dek: ByteArray? = null
+        try {
+            kek = deriveKek(pw, salt, kdf)
+            dek = aesGcmDecrypt(kek, wrap)
+            unlockedDek = dek.copyOf()
+            call.resolve(JSObject().put("ok", true).put("sqlcipherKeyHex", hex(unlockedDek!!)))
+        } catch (e: javax.crypto.AEADBadTagException) {
+            call.reject("invalid_recovery_key")
+        } catch (e: Exception) {
+            call.reject("unlock_recovery_failed: ${e.message}")
+        } finally { zero(pw); zero(kek); zero(dek) }
+    }
+
+    /** Hapus total vault (lupa master & tanpa kunci pemulihan). Tak bisa dibatalkan. */
+    @PluginMethod
+    fun wipeVault(call: PluginCall) {
+        unlockedDek?.let { zero(it) }; unlockedDek = null
+        // Hapus DB beserta sidecar (-journal/-wal/-shm) bila ada.
+        try {
+            val db = context.getDatabasePath("app.db")
+            for (suffix in listOf("", "-journal", "-wal", "-shm")) {
+                java.io.File(db.path + suffix).delete()
+            }
+        } catch (_: Exception) {}
+        try { KeyStore.getInstance(KS_PROVIDER).apply { load(null) }.deleteEntry(BIO_KEY_ALIAS) } catch (_: Exception) {}
+        // Bersihkan juga prefs v2.0 agar reset benar-benar mulai dari nol.
+        try { context.getSharedPreferences("MY_SHARED_PREF", Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    // base32 Crockford (tanpa I L O U → mengurangi salah ketik).
+    private val B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    private fun base32(bytes: ByteArray): String {
+        val sb = StringBuilder(); var buffer = 0; var bits = 0
+        for (b in bytes) {
+            buffer = (buffer shl 8) or (b.toInt() and 0xff); bits += 8
+            while (bits >= 5) { bits -= 5; sb.append(B32[(buffer ushr bits) and 0x1f]) }
+        }
+        if (bits > 0) sb.append(B32[(buffer shl (5 - bits)) and 0x1f])
+        return sb.toString()
+    }
+    private fun groupKey(s: String): String = s.chunked(4).joinToString("-")
+    private fun normalizeRecovery(s: String): String =
+        s.uppercase().replace('O', '0').replace('I', '1').replace('L', '1').filter { it in B32 }
+
     // ──────────────────── Migrasi dari v2.0 ────────────────────
 
     /**

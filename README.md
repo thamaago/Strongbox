@@ -70,6 +70,17 @@ secure-pocket/
 | Autofill simpan (onSaveRequest → SaveCredentialActivity, biometrik) | ✅ |
 | Backup otomatis terjadwal (WorkManager, latar belakang tanpa unlock) | ✅ |
 | Status backup di UI (state WorkManager + waktu/hasil run terakhir) | ✅ |
+| Lupa master password: kunci pemulihan + reset/hapus vault | ✅ |
+| Hapus field tambahan di editor | ✅ |
+| Meter kekuatan master password (setup & ganti sandi) | ✅ |
+| Deteksi kebocoran sandi (HIBP k-anonymity, opt-in, hash lokal) | ✅ |
+| Audit keamanan: sandi lemah, dipakai ulang, bocor | ✅ |
+| Catatan terenkripsi per-entri (multiline) | ✅ |
+| Kode 2FA (TOTP) bawaan: RFC 6238, live + countdown, salin kode | ✅ |
+| Impor CSV: Chrome/Edge, Bitwarden, LastPass, generik (+TOTP ikut) | ✅ |
+| Peringatan pra auto-lock (banner hitung mundur + "Tetap masuk") | ✅ |
+| Operasi massal: tekan-tahan → pilih banyak → pindah grup / hapus | ✅ |
+| Favorit: pin entri ke atas daftar (bintang di detail & daftar) | ✅ |
 | Backup file lokal terenkripsi (ekspor/impor .pocketvault via SAF) | ✅ |
 | Optimasi memori (Argon2 bertingkat, pragma SQLCipher, backup streaming) + minSdk 21 | ✅ |
 

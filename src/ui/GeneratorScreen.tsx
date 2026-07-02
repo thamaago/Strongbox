@@ -4,6 +4,7 @@ import {
   GenOptions, defaultOptions, generatePassword, entropyBits, strengthKey,
 } from '../services/passwordGenerator';
 import { useT } from '../i18n/i18n';
+import { Header, IconButton, Switch } from './kit';
 
 export function GeneratorScreen({ onBack, onCopy }: { onBack: () => void; onCopy: (m: string) => void }) {
   const { t } = useT();
@@ -35,22 +36,18 @@ export function GeneratorScreen({ onBack, onCopy }: { onBack: () => void; onCopy
 
   return (
     <>
-      <div className="topbar between">
-        <button className="icon-btn" onClick={onBack}>‹</button>
-        <h2>{t('gen.title')}</h2>
-        <span style={{ width: 40 }} />
-      </div>
+      <Header title={t('gen.title')} onBack={onBack} />
 
       <div className="stack pad" style={{ paddingTop: 4 }}>
         <div className="panel stack" style={{ padding: 18, gap: 14 }}>
           <div className="cred" style={{ fontSize: 18, minHeight: 28 }}>{value}</div>
-          <div className="stack" style={{ gap: 8 }}>
+          <div className="stack" style={{ gap: 10 }}>
             <div className="bar"><span style={{ width: `${pct}%`, background: barColor }} /></div>
             <div className="row between">
-              <span className="entry-sub">{t('gen.entropy', { label, bits })}</span>
-              <div className="row" style={{ gap: 8 }}>
-                <button className="icon-btn" title={t('gen.tip.regen')} onClick={regen}>↻</button>
-                <button className="icon-btn" title={t('editor.copy')} onClick={copy}>⧉</button>
+              <span className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('gen.entropy', { label, bits })}</span>
+              <div className="row" style={{ gap: 2 }}>
+                <IconButton icon="refresh" label={t('gen.tip.regen')} onClick={regen} />
+                <IconButton icon="copy" label={t('editor.copy')} onClick={copy} />
               </div>
             </div>
           </div>
@@ -59,18 +56,17 @@ export function GeneratorScreen({ onBack, onCopy }: { onBack: () => void; onCopy
         <div className="field">
           <label>{t('gen.length', { n: opts.length })}</label>
           <input type="range" min={8} max={64} value={opts.length}
-            onChange={(e) => set('length', Number(e.target.value))} style={{ accentColor: 'var(--brass)' }} />
+            onChange={(e) => set('length', Number(e.target.value))} />
         </div>
 
         <div className="panel">
           {toggles.map(([k, lbl], i) => (
             <div key={k}>
               {i > 0 && <hr className="divider" />}
-              <label className="row between" style={{ padding: '14px 16px', cursor: 'pointer' }}>
+              <div className="row between" style={{ padding: '14px 16px' }}>
                 <span>{lbl}</span>
-                <input type="checkbox" checked={opts[k] as boolean}
-                  onChange={(e) => set(k, e.target.checked)} style={{ accentColor: 'var(--brass)', width: 20, height: 20 }} />
-              </label>
+                <Switch on={opts[k] as boolean} onChange={(v) => set(k, v)} />
+              </div>
             </div>
           ))}
         </div>

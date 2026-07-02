@@ -63,6 +63,13 @@ export interface VaultCryptoPlugin {
   /** True hanya bila ada penanda instalasi v2.0 nyata (prefs lama "MY_SHARED_PREF"). */
   detectV2(): Promise<{ isV2: boolean }>;
 
+  /** Buat kunci pemulihan (vault harus terbuka). Tampilkan ke pengguna sekali. */
+  createRecoveryKey(): Promise<{ recoveryKey: string; salt: string; wrap: string; kdf: string }>;
+  /** Buka vault dengan kunci pemulihan. */
+  unlockWithRecovery(opts: { recoveryKey: string; salt: string; wrap: string; kdf: string }): Promise<UnlockResult>;
+  /** Hapus total vault (tak bisa dibatalkan). */
+  wipeVault(): Promise<{ ok: true }>;
+
   /** Migrasi vault v2.0 (kunci = password mentah) → skema DEK acak. */
   migrateFromV2(opts: { oldMasterPassword: string }): Promise<MigrateResult>;
 }

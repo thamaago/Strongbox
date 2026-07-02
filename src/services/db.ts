@@ -66,8 +66,16 @@ export const Db = {
         await this.run('CREATE INDEX IF NOT EXISTS idx_entries_domain ON entries(domain)');
         await this.run('CREATE INDEX IF NOT EXISTS idx_fields_entry ON fields(entry_id)');
       },
-      // v2 → contoh penambahan kolom tanpa kehilangan data
-      // async () => { await this.run('ALTER TABLE entries ADD COLUMN favorite INTEGER DEFAULT 0'); },
+      // v2 → catatan terenkripsi per-entri + jenis field (text|totp).
+      // ALTER ADD COLUMN aman: tidak menyentuh data lama.
+      async () => {
+        await this.run('ALTER TABLE entries ADD COLUMN notes TEXT');
+        await this.run("ALTER TABLE fields ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'");
+      },
+      // v3 → favorit (pin ke atas daftar).
+      async () => {
+        await this.run('ALTER TABLE entries ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0');
+      },
     ];
     for (let v = cur; v < migrations.length; v++) {
       await migrations[v]();

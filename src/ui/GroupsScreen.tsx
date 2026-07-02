@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { VaultRepository, Group } from '../services/VaultRepository';
 import { useT } from '../i18n/i18n';
+import { Header, IconButton, Empty } from './kit';
 
 type GroupCount = Group & { count: number };
 
@@ -38,11 +39,8 @@ export function GroupsScreen({ onBack, onMsg }: { onBack: () => void; onMsg: (m:
 
   return (
     <>
-      <div className="topbar between">
-        <button className="icon-btn" onClick={onBack}>‹</button>
-        <h2>{t('groups.manage')}</h2>
-        <button className="icon-btn" title={t('groups.new')} onClick={() => setCreating('')}>＋</button>
-      </div>
+      <Header title={t('groups.manage')} onBack={onBack}
+        right={<IconButton icon="plus" label={t('groups.new')} onClick={() => setCreating('')} />} />
 
       <div className="stack pad" style={{ paddingTop: 4 }}>
         {creating !== null && (
@@ -53,13 +51,11 @@ export function GroupsScreen({ onBack, onMsg }: { onBack: () => void; onMsg: (m:
 
         <div className="panel">
           {groups.length === 0 ? (
-            <div className="pad" style={{ textAlign: 'center' }}>
-              <p className="muted" style={{ margin: 0 }}>{t('groups.empty')}</p>
-            </div>
+            <Empty icon="settings" title={t('groups.empty')} />
           ) : groups.map((g, i) => (
             <div key={g.id}>
               {i > 0 && <hr className="divider" />}
-              <div className="row between" style={{ padding: '12px 16px', gap: 10 }}>
+              <div className="row between" style={{ padding: '10px 12px 10px 16px', gap: 10 }}>
                 {editing === g.id ? (
                   <input className="input grow" autoFocus value={draft}
                     onChange={(e) => setDraft(e.target.value)} onBlur={() => rename(g.id)}
@@ -67,14 +63,12 @@ export function GroupsScreen({ onBack, onMsg }: { onBack: () => void; onMsg: (m:
                 ) : (
                   <div className="grow" onClick={() => { setEditing(g.id); setDraft(g.title); }} style={{ cursor: 'pointer' }}>
                     <div className="entry-title">{g.title}</div>
-                    <div className="entry-sub">{t('groups.count', { n: g.count })}</div>
+                    <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('groups.count', { n: g.count })}</div>
                   </div>
                 )}
-                <div className="row" style={{ gap: 6 }}>
-                  <button className="icon-btn" title={t('groups.rename')}
-                    onClick={() => { setEditing(g.id); setDraft(g.title); }}>✎</button>
-                  <button className="icon-btn" title={t('groups.delete')}
-                    style={{ color: 'var(--alert)' }} onClick={() => remove(g)}>🗑</button>
+                <div className="row" style={{ gap: 2 }}>
+                  <IconButton icon="edit" label={t('groups.rename')} onClick={() => { setEditing(g.id); setDraft(g.title); }} />
+                  <IconButton icon="trash" label={t('groups.delete')} danger onClick={() => remove(g)} />
                 </div>
               </div>
             </div>
