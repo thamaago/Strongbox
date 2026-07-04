@@ -100,5 +100,28 @@ fingerprint, sparkle/generate (4-point star), copy, refresh, qr, x-close, chevro
 ## Assets
 No image assets — all icons are inline SVG line icons. Fonts: Space Grotesk, Inter, JetBrains Mono (bundle locally for Capacitor; don't load from Google Fonts at runtime).
 
+## Performance & Compatibility (lightweight, low-memory, old→new Android)
+The design was deliberately kept cheap to render. Implementation requirements:
+
+**Rendering budget**
+- No image assets anywhere — all icons are inline SVG (viewBox 24). No PNG/JPG backgrounds, no blur/`backdrop-filter`, no large box-shadows on scrolling lists (the panel cards use 1px borders + flat fills only; the two big shadows are on static unlock-screen elements).
+- Gradients are limited to small elements (buttons, FAB, seal) and one subtle per-card overlay; all are simple 2-stop `linear-gradient` — cheap on old GPUs. If a low-end device profile still struggles, the `rgba(255,255,255,.02)` card overlay can be dropped with no visible loss.
+- Animate ONLY `transform` and `opacity` (press scale, screen fade/slide). Never animate box-shadow, filter, or layout properties. The TOTP ring updates once per second (repaint a 44px circle), not per frame.
+- Lists are plain DOM rows — with vault sizes in the hundreds, virtualize the Vault list (e.g. simple windowing) above ~200 entries; below that, don't add the complexity.
+
+**Memory**
+- Fonts: bundle **subset WOFF2** locally (Space Grotesk 500/600/700, Inter 400/500/600, JetBrains Mono 400/500 — latin subset only). Do not load from Google Fonts at runtime; do not ship TTF. Expected total < 300 KB.
+- Keep only the active tab's screen mounted; unmount inactive tabs (state is cheap to recompute from the repository). Audit analysis runs once on unlock + after saves — cache the result, don't recompute per render.
+- No new JS dependencies for this redesign — everything is achievable with existing React + CSS. Reject any suggestion to add animation/UI libraries.
+
+**Old-Android WebView compatibility**
+- Capacitor 6 ⇒ minSdk 22–23; the effective floor is the **WebView version**, not the OS. Avoid CSS features that fail on WebView ~80 and older or provide fallbacks:
+  - `conic-gradient` (TOTP ring, health ring): supported from Chrome 69 — OK, but wrap in `@supports` with an SVG `stroke-dasharray` circle fallback if targeting anything older.
+  - Don't use `:has()`, container queries, `subgrid`, `text-wrap: pretty`, or `oklch()` — stick to flex/grid + hex/rgba as specced in this doc.
+  - Safe-area: use `env(safe-area-inset-bottom, 22px)` with the fallback value.
+- Test matrix: one Android 8–9 device (or emulator with old system WebView), one mid-range Android 12, one current Android. Verify: unlock < 1.5s after biometric, tab switches < 100ms, no jank scrolling a 100-entry vault.
+- APK size: the redesign adds no native deps. Keep R8/proguard on; the only size change should be the subset fonts.
+
 ## Files
 - `Strongbox Brass Refined — Full App.dc.html` — the hi-fi reference, 11 phone frames labeled 01–11 (open in a browser; each frame is 390×844).
+- `screenshots/01-create-vault.png` … `11-change-master-password.png` — one PNG per screen, named to match the sections above.
