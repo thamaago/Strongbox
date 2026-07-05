@@ -322,7 +322,7 @@ class VaultServiceImpl {
     if (!(await this.isUnlocked())) throw new Error('vault_locked');
     await Db.flush();
     const r = await LocalBackup.export({
-      filename: `pocket-backup-${new Date().toISOString().slice(0, 10)}.pocketvault`,
+      filename: `strongbox-backup-${new Date().toISOString().slice(0, 10)}.strongbox`,
     });
     return { size: r.size, time: r.time };
   }

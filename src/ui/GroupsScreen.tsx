@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { VaultRepository, Group } from '../services/VaultRepository';
 import { useT } from '../i18n/i18n';
 import { Header, IconButton, Empty } from './kit';
+import { useBack } from './useBack';
 
 type GroupCount = Group & { count: number };
 
@@ -36,6 +37,13 @@ export function GroupsScreen({ onBack, onMsg }: { onBack: () => void; onMsg: (m:
       await reload(); onMsg(t('groups.deleted'));
     }
   }
+
+  // Back perangkat: batalkan input yang sedang aktif dulu.
+  useBack(() => {
+    if (creating !== null) { setCreating(null); return true; }
+    if (editing !== null) { setEditing(null); return true; }
+    return false; // diteruskan ke Dashboard (groups → settings)
+  });
 
   return (
     <>
@@ -74,6 +82,7 @@ export function GroupsScreen({ onBack, onMsg }: { onBack: () => void; onMsg: (m:
             </div>
           ))}
         </div>
+        <p className="muted" style={{ margin: '-6px 4px 0', fontSize: 12 }}>{t('groups.caption')}</p>
       </div>
     </>
   );

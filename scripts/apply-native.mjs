@@ -9,9 +9,9 @@ import path from 'node:path';
 const ROOT = process.cwd();
 const NATIVE = path.join(ROOT, 'native');
 const ANDROID = path.join(ROOT, 'android');
-const PKG_PATH = path.join('com', 'securepocket', 'vault');
+const PKG_PATH = path.join('com', 'strongbox', 'vault');
 const JAVA_DIR = path.join(ANDROID, 'app', 'src', 'main', 'java', PKG_PATH);
-const RES_XML = path.join(ANDROID, 'app', 'src', 'main', 'res', 'xml');
+const RES_DIR = path.join(ANDROID, 'app', 'src', 'main', 'res');
 const KOTLIN_VERSION = '1.9.24';
 
 const log = (m) => console.log(`[apply-native] ${m}`);
@@ -43,11 +43,17 @@ async function main() {
   if (await exists(genMain)) { await fs.rm(genMain); log('removed generated MainActivity.java'); }
   log('copied Kotlin sources');
 
-  // 2) AndroidManifest + res/xml
+  // 2) AndroidManifest + seluruh res (xml, ikon mipmap, splash)
   await fs.copyFile(path.join(NATIVE, 'AndroidManifest.xml'),
     path.join(ANDROID, 'app', 'src', 'main', 'AndroidManifest.xml'));
-  await copyDir(path.join(NATIVE, 'res', 'xml'), RES_XML);
-  log('copied manifest + res/xml');
+  await copyDir(path.join(NATIVE, 'res'), RES_DIR);
+  // buang splash default template agar splash Strongbox yang menang di semua densitas
+  for (const e of await fs.readdir(RES_DIR, { withFileTypes: true })) {
+    if (e.isDirectory() && /^drawable-(land|port)-/.test(e.name)) {
+      await fs.rm(path.join(RES_DIR, e.name), { recursive: true, force: true });
+    }
+  }
+  log('copied manifest + res (xml, mipmap icons, splash)');
 
   // 3) variables.gradle: biarkan default Capacitor 6 (minSdk 23 — floor library
   //    capacitor-android, compileSdk 34, targetSdk 34). Tidak ditambal agar
@@ -63,7 +69,7 @@ async function main() {
     );
   });
 
-  // 5) app/build.gradle → apply plugin Kotlin + apply from pocket.gradle.
+  // 5) app/build.gradle → apply plugin Kotlin + apply from strongbox.gradle.
   const appGradle = path.join(ANDROID, 'app', 'build.gradle');
   await patchFile(appGradle, 'app/build.gradle (kotlin + deps)', (s) => {
     let out = s;
@@ -73,8 +79,8 @@ async function main() {
         `$1\napply plugin: 'org.jetbrains.kotlin.android'`,
       );
     }
-    if (!out.includes('native/pocket.gradle')) {
-      out += `\napply from: "${'${rootDir}'}/../native/pocket.gradle"\n`;
+    if (!out.includes('native/strongbox.gradle')) {
+      out += `\napply from: "${'${rootDir}'}/../native/strongbox.gradle"\n`;
     }
     return out;
   });

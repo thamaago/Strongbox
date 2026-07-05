@@ -4,6 +4,7 @@ import { VaultService } from '../services/VaultService';
 import { ClipboardSvc } from '../services/clipboard';
 import { initLang } from '../i18n/i18n';
 import { PREF_AUTOLOCK_MS } from './Settings';
+import { initBackButton } from '../services/backButton';
 import { useT } from '../i18n/i18n';
 import { Icon } from './kit';
 import { UnlockScreen } from './UnlockScreen';
@@ -21,6 +22,7 @@ export default function App() {
   // Lock gate: dengarkan perubahan status dari VaultService.
   useEffect(() => {
     let mounted = true;
+    initBackButton();
     (async () => {
       await initLang();
       await ClipboardSvc.init();

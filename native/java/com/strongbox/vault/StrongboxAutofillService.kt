@@ -1,0 +1,226 @@
+package com.strongbox.vault
+
+import android.app.assist.AssistStructure
+import android.os.Build
+import android.os.CancellationSignal
+import android.service.autofill.*
+import android.view.View
+import android.view.autofill.AutofillId
+import android.widget.RemoteViews
+import androidx.annotation.RequiresApi
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/**
+ * StrongboxAutofillService — perbaikan utama atas celah autofill v2.0.
+ *
+ * Celah v2.0: kredensial diambil hanya berdasarkan pola judul field
+ * ("email"/"password") TANPA mencocokkan aplikasi/website yang meminta.
+ * Aplikasi jahat yang menampilkan form login bisa memanen kredensial.
+ *
+ * Perbaikan di sini:
+ *  1) Identifikasi sumber permintaan: package name (app) ATAU web domain
+ *     (webDomain pada ViewNode) yang meminta autofill.
+ *  2) Hanya tawarkan kredensial yang TERIKAT ke sumber itu lewat verifikasi
+ *     Digital Asset Links (app ↔ domain) / pencocokan domain entri.
+ *  3) TIDAK membuka vault diam-diam: dataset memerlukan unlock
+ *     (Authentication intent → BiometricPrompt) sebelum nilai diisi.
+ *
+ * Memerlukan API 26+. Di bawahnya, autofill dinonaktifkan (autofill berbasis
+ * Accessibility sengaja TIDAK dipakai karena rawan disalahgunakan).
+ */
+@RequiresApi(Build.VERSION_CODES.O)
+class StrongboxAutofillService : AutofillService() {
+
+    override fun onFillRequest(
+        request: FillRequest,
+        cancellationSignal: CancellationSignal,
+        callback: FillCallback
+    ) {
+        val context = request.fillContexts.lastOrNull() ?: return callback.onSuccess(null)
+        val structure = context.structure
+
+        // (1) Tentukan SUMBER permintaan.
+        val requestingPackage = structure.activityComponent?.packageName
+        val parsed = parseStructure(structure)
+        val webDomain = parsed.webDomain   // non-null bila ini WebView/browser
+
+        // (2) Tentukan identitas yang diizinkan untuk sumber ini.
+        //     - Jika web: gunakan domain (eTLD+1) sebagai kunci pencocokan.
+        //     - Jika app: gunakan package; verifikasi DAL bila entri menautkan domain.
+        val matchKey = resolveMatchKey(requestingPackage, webDomain)
+            ?: return callback.onSuccess(null) // tak bisa diverifikasi → jangan tawarkan apa pun
+
+        if (parsed.usernameId == null && parsed.passwordId == null) {
+            return callback.onSuccess(null)
+        }
+
+        // (3) Bangun dataset yang DIKUNCI: butuh autentikasi sebelum mengisi.
+        //     Kita TIDAK membaca DEK/nilai di sini — hanya menyiapkan UI terkunci.
+        val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
+            setTextViewText(android.R.id.text1, "Strongbox — buka untuk mengisi")
+        }
+
+        val datasetBuilder = Dataset.Builder(presentation)
+        parsed.usernameId?.let { datasetBuilder.setValue(it, null, presentation) }
+        parsed.passwordId?.let { datasetBuilder.setValue(it, null, presentation) }
+
+        // Authentication: intent ini akan memicu unlock (BiometricPrompt) lalu
+        // mengembalikan dataset berisi nilai HANYA untuk matchKey yang cocok.
+        val authIntent = UnlockAndFillActivity.intentFor(
+            this, serializeMatchKey(matchKey), parsed.usernameId, parsed.passwordId,
+        )
+        val sender = android.app.PendingIntent.getActivity(
+            this, matchKey.hashCode(),
+            authIntent,
+            pendingFlags()
+        ).intentSender
+        datasetBuilder.setAuthentication(sender)
+
+        val response = FillResponse.Builder()
+            .addDataset(datasetBuilder.build())
+
+        // Tawarkan SIMPAN: minta OS memanggil onSaveRequest setelah form dikirim.
+        val saveIds = listOfNotNull(parsed.usernameId, parsed.passwordId).toTypedArray()
+        if (saveIds.isNotEmpty()) {
+            response.setSaveInfo(
+                SaveInfo.Builder(
+                    SaveInfo.SAVE_DATA_TYPE_USERNAME or SaveInfo.SAVE_DATA_TYPE_PASSWORD,
+                    saveIds,
+                ).build(),
+            )
+        }
+
+        callback.onSuccess(response.build())
+    }
+
+    override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
+        val ctx = request.fillContexts.lastOrNull() ?: return callback.onSuccess()
+        val structure = ctx.structure
+        val pkg = structure.activityComponent?.packageName
+        var username: String? = null
+        var password: String? = null
+        var domain: String? = null
+
+        fun visit(node: AssistStructure.ViewNode) {
+            node.webDomain?.takeIf { it.isNotBlank() }?.let { domain = it }
+            val v = node.autofillValue
+            if (v != null && v.isText) {
+                val text = v.textValue?.toString()
+                val hints = node.autofillHints
+                val hay = ((node.hint ?: "") + " " + (node.idEntry ?: "")).lowercase()
+                when {
+                    hints?.any { it == View.AUTOFILL_HINT_PASSWORD } == true -> password = text
+                    hints?.any { it == View.AUTOFILL_HINT_USERNAME || it == View.AUTOFILL_HINT_EMAIL_ADDRESS } == true -> username = text
+                    password == null && hay.contains("pass") -> password = text
+                    username == null && (hay.contains("user") || hay.contains("email") || hay.contains("login")) -> username = text
+                }
+            }
+            for (i in 0 until node.childCount) visit(node.getChildAt(i))
+        }
+        for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode)
+
+        val matchKey = resolveMatchKey(pkg, domain)
+        if (matchKey == null || (username == null && password == null)) return callback.onSuccess()
+
+        // Penyimpanan butuh unlock + DB → delegasikan ke activity (biometrik).
+        startActivity(SaveCredentialActivity.intentFor(this, serializeMatchKey(matchKey), username, password))
+        callback.onSuccess()
+    }
+
+    // ─────────────────── Pencocokan sumber (anti-phishing) ───────────────────
+
+    /**
+     * Mengembalikan kunci pencocokan kanonik bila sumber dapat diverifikasi,
+     * atau null bila TIDAK boleh ditawari kredensial.
+     *
+     * Aturan:
+     *  - Web domain → normalisasi ke eTLD+1 (mis. "login.bank.co.id" → "bank.co.id").
+     *  - App package → cocokkan ke domain via Digital Asset Links bila entri
+     *    menyimpan asosiasi; jika tidak ada asosiasi tepercaya, jatuh ke
+     *    pencocokan package eksak (entri yang dibuat untuk app itu).
+     */
+    private fun resolveMatchKey(pkg: String?, webDomain: String?): MatchKey? {
+        if (!webDomain.isNullOrBlank()) {
+            val etld1 = canonicalDomain(webDomain) ?: return null
+            // Jika permintaan datang dari browser yang menampilkan domain web,
+            // verifikasi bahwa package browser tepercaya (opsional allowlist).
+            return MatchKey.Web(etld1)
+        }
+        if (!pkg.isNullOrBlank()) {
+            // Untuk aplikasi: kembalikan App(pkg) (pencocokan eksak yang aman).
+            // Asosiasi app→web yang lebih luas diverifikasi via Digital Asset Links
+            // di UnlockAndFillActivity (saat data vault tersedia), agar hanya domain
+            // yang benar-benar dimiliki paket ini yang ikut ditawarkan.
+            return MatchKey.App(pkg)
+        }
+        return null
+    }
+
+    private fun canonicalDomain(host: String): String? {
+        // eTLD+1 akurat via daftar Public Suffix bawaan okhttp (menangani
+        // .co.id, .com.br, dst). Mengembalikan null untuk IP/suffix publik → fail-closed.
+        val h = host.lowercase().trim().removePrefix("www.")
+        return "https://$h".toHttpUrlOrNull()?.topPrivateDomain()
+    }
+
+    // ─────────────────── Parsing struktur ───────────────────
+
+    private data class Parsed(
+        val usernameId: AutofillId?,
+        val passwordId: AutofillId?,
+        val webDomain: String?
+    )
+
+    private fun parseStructure(structure: AssistStructure): Parsed {
+        var username: AutofillId? = null
+        var password: AutofillId? = null
+        var domain: String? = null
+
+        fun visit(node: AssistStructure.ViewNode) {
+            node.webDomain?.takeIf { it.isNotBlank() }?.let { domain = it }
+            val hints = node.autofillHints
+            val id = node.autofillId
+            if (id != null) {
+                // Prioritaskan autofillHints resmi; baru heuristik sebagai cadangan.
+                when {
+                    hints?.any { it == View.AUTOFILL_HINT_PASSWORD } == true -> password = id
+                    hints?.any { it == View.AUTOFILL_HINT_USERNAME ||
+                                 it == View.AUTOFILL_HINT_EMAIL_ADDRESS } == true -> username = id
+                    else -> {
+                        val hint = (node.hint ?: "") + " " + (node.idEntry ?: "")
+                        val h = hint.lowercase()
+                        if (password == null && h.contains("pass")) password = id
+                        else if (username == null && (h.contains("email") ||
+                                    h.contains("user") || h.contains("login"))) username = id
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) visit(node.getChildAt(i))
+        }
+        for (i in 0 until structure.windowNodeCount) {
+            visit(structure.getWindowNodeAt(i).rootViewNode)
+        }
+        return Parsed(username, password, domain)
+    }
+
+    private fun pendingFlags(): Int {
+        var f = android.app.PendingIntent.FLAG_CANCEL_CURRENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            f = f or android.app.PendingIntent.FLAG_MUTABLE
+        }
+        return f
+    }
+
+    sealed class MatchKey {
+        data class Web(val etld1: String) : MatchKey()
+        data class App(val pkg: String) : MatchKey()
+    }
+
+    companion object {
+        /** Format stabil yg dipahami UnlockAndFillActivity: "web:domain" / "app:pkg". */
+        fun serializeMatchKey(mk: MatchKey): String = when (mk) {
+            is MatchKey.Web -> "web:${mk.etld1}"
+            is MatchKey.App -> "app:${mk.pkg}"
+        }
+    }
+}

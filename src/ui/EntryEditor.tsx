@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { ClipboardSvc } from '../services/clipboard';
 import { VaultRepository, Group, FieldKind } from '../services/VaultRepository';
 import { totpNow, formatCode, isValidTotp } from '../services/totp';
+import { generatePassword, defaultOptions } from '../services/passwordGenerator';
+import { estimateStrength } from '../services/passwordStrength';
 import { useT } from '../i18n/i18n';
-import { Header, IconButton, Icon } from './kit';
+import { Header, IconButton, Icon, StrengthMeter } from './kit';
 
 interface EditField { label: string; value: string; secret: boolean; kind: FieldKind }
 
@@ -14,7 +16,6 @@ export function EntryEditor(props: {
   onSaved: () => void;
   onEdit: (id: string) => void;
   onCopy: (msg: string) => void;
-  onOpenGenerator: () => void;
 }) {
   const { t } = useT();
   const { entryId, readOnly } = props;
@@ -29,6 +30,7 @@ export function EntryEditor(props: {
   ]);
   const [notes, setNotes] = useState('');
   const [fav, setFav] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
   const [loaded, setLoaded] = useState(!entryId);
 
@@ -47,7 +49,7 @@ export function EntryEditor(props: {
         const e = await VaultRepository.getEntry(entryId);
         if (e) {
           setTitle(e.title); setDomain(e.domain ?? ''); setGroupId(e.groupId);
-          setNotes(e.notes ?? ''); setFav(e.favorite);
+          setNotes(e.notes ?? ''); setFav(e.favorite); setUpdatedAt(e.updatedAt);
           setFields(e.fields.map((f) => ({ label: f.label, value: f.value, secret: f.secret, kind: f.kind })));
         }
         setLoaded(true);
@@ -109,7 +111,7 @@ export function EntryEditor(props: {
   return (
     <>
       <Header
-        title={readOnly ? title || t('editor.credential') : entryId ? t('editor.edit') : t('editor.new')}
+        title={readOnly ? '' : entryId ? t('editor.edit') : t('editor.new')}
         onBack={props.onBack}
         right={readOnly
           ? <>
@@ -159,8 +161,35 @@ export function EntryEditor(props: {
           </>
         )}
 
-        {readOnly && currentGroup && (
-          <span className="entry-sub">{t('editor.group')}: {currentGroup.title}</span>
+        {readOnly && (
+          <div className="stack" style={{ alignItems: 'center', gap: 10, paddingTop: 2 }}>
+            <div className="avatar" style={{ width: 64, height: 64, borderRadius: 18, fontSize: 26 }}>
+              {title.charAt(0).toUpperCase()}
+            </div>
+            <h2 style={{ fontSize: 24, textAlign: 'center' }}>{title}</h2>
+            <span className="entry-sub">
+              {[domain || null, currentGroup?.title || null].filter(Boolean).join(' · ')}
+            </span>
+            <div className="qa-row" style={{ width: '100%', marginTop: 6 }}>
+              {(() => {
+                const user = fields.find((f) => !f.secret && f.kind !== 'totp');
+                const pass = fields.find((f) => f.secret && f.kind !== 'totp');
+                const totp = fields.find((f) => f.kind === 'totp');
+                const items = [
+                  user && { label: t('qa.user'), fn: () => copy(user.value, user.label, false) },
+                  pass && { label: t('qa.pass'), fn: () => copy(pass.value, pass.label, true) },
+                  totp && { label: t('qa.totp'), fn: () => copyTotp(totp.value, totp.label) },
+                ].filter(Boolean) as Array<{ label: string; fn: () => void }>;
+                return items.map((it) => (
+                  <button key={it.label} className="qa" onClick={it.fn}
+                    style={items.length === 2 ? { gridColumn: 'span 1' } : undefined}>
+                    <Icon name="copy" size={19} />
+                    <span>{it.label}</span>
+                  </button>
+                ));
+              })()}
+            </div>
+          </div>
         )}
 
         <div className="panel">
@@ -215,9 +244,15 @@ export function EntryEditor(props: {
                         onChange={(e) => setFields((fs) => fs.map((x, j) => j === i ? { ...x, value: e.target.value } : x))}
                         placeholder={f.kind === 'totp' ? t('editor.totp.ph') : t('editor.value.ph')} autoCapitalize="none" />
                       {f.secret && f.kind !== 'totp' && (
-                        <IconButton icon="generate" label={t('gen.title')} onClick={props.onOpenGenerator} />
+                        <IconButton icon="generate" label={t('editor.genInline')}
+                          onClick={() => setFields((fs) => fs.map((x, j) =>
+                            j === i ? { ...x, value: generatePassword(defaultOptions) } : x))} />
                       )}
                     </div>
+                    {f.secret && f.kind !== 'totp' && f.value.length > 0 && (
+                      <StrengthMeter score={estimateStrength(f.value).score}
+                        label={t(`gen.strength.${estimateStrength(f.value).key}`)} />
+                    )}
                     {f.kind === 'totp' && f.value.length > 0 && !isValidTotp(f.value) && (
                       <span className="entry-sub" style={{ fontFamily: 'var(--body)', color: 'var(--alert)' }}>{t('editor.totpInvalid')}</span>
                     )}
@@ -264,6 +299,15 @@ export function EntryEditor(props: {
         {readOnly && entryId && (
           <button className="btn btn-danger btn-block" onClick={remove}>{t('editor.delete')}</button>
         )}
+        {readOnly && updatedAt && (() => {
+          const pass = fields.find((f) => f.secret && f.kind !== 'totp');
+          const sk = pass ? estimateStrength(pass.value).key : null;
+          return (
+            <p className="entry-sub" style={{ textAlign: 'center', margin: 0 }}>
+              {t('detail.lastChanged', { when: relWhen(updatedAt, t) })}{sk ? ` · ${t(`gen.strength.${sk}`)}` : ''}
+            </p>
+          );
+        })()}
       </div>
     </>
   );
@@ -287,12 +331,23 @@ function TotpCode({ value, invalidLabel }: { value: string; invalidLabel: string
   if (state === 'invalid') return <span className="entry-sub" style={{ fontFamily: 'var(--body)', color: 'var(--alert)' }}>{invalidLabel}</span>;
   if (!state) return <div className="cred">··· ···</div>;
   const pct = Math.round((state.remaining / state.period) * 100);
+  const ringColor = state.remaining <= 5 ? 'var(--alert)' : 'var(--good)';
   return (
-    <div className="stack" style={{ gap: 8 }}>
-      <div className="cred" style={{ fontSize: 26, letterSpacing: '.06em' }}>{formatCode(state.code)}</div>
-      <div className="bar" style={{ height: 4 }}>
-        <span style={{ width: `${pct}%`, background: state.remaining <= 5 ? 'var(--alert)' : 'var(--good)', transition: 'width 1s linear' }} />
+    <div className="row between">
+      <div className="cred" style={{ fontSize: 28, letterSpacing: '.06em' }}>{formatCode(state.code)}</div>
+      <div className="ring" style={{ width: 44, height: 44, background: `conic-gradient(${ringColor} ${pct}%, var(--panel2) 0)` }}
+        aria-label={`${state.remaining}s`}>
+        <div className="ring-in" style={{ width: 34, height: 34, fontSize: 12 }}>{state.remaining}</div>
       </div>
     </div>
   );
+}
+
+/** Waktu relatif kasar untuk caption "Terakhir diubah …". */
+function relWhen(ts: number, t: (k: string, p?: Record<string, string | number>) => string): string {
+  const d = Math.floor((Date.now() - ts) / 86_400_000);
+  if (d < 1) return t('rel.today');
+  if (d < 30) return t('rel.days', { n: d });
+  if (d < 365) return t('rel.months', { n: Math.floor(d / 30) });
+  return t('rel.years', { n: Math.floor(d / 365) });
 }

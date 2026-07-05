@@ -1,6 +1,6 @@
-# Secure Pocket — Blueprint Arsitektur (Rebuild Aman)
+# Strongbox — Blueprint Arsitektur (Rebuild Aman)
 
-Rancangan ulang password manager "Pocket" yang memperbaiki **setiap temuan** dari audit v2.0, dibangun di atas stack **React + Vite + Capacitor** dengan satu **plugin native keamanan**, dan dijamin **backward compatible** (Android lama + migrasi data dari vault v2.0 lama).
+Strongbox — rancangan ulang total password manager versi 2.0 lama yang memperbaiki **setiap temuan** dari audit v2.0, dibangun di atas stack **React + Vite + Capacitor** dengan satu **plugin native keamanan**, dan dijamin **backward compatible** (Android lama + migrasi data dari vault v2.0 lama).
 
 ---
 
@@ -63,7 +63,7 @@ Master Password (MP)  ──┐  (tidak pernah disimpan)
 ┌───────────────────────────────────────▼────────────────────────────────────────────┐
 │  Native Android (Kotlin)                                                            │
 │  VaultCryptoPlugin.kt   ── KDF, Keystore-wrap DEK, AES-GCM, SQLCipher key, migrasi  │
-│  PocketAutofillService.kt ── AutofillService dengan binding paket/domain (anti-phish)│
+│  StrongboxAutofillService.kt ── AutofillService dengan binding paket/domain (anti-phish)│
 │  SecureScreen helper      ── FLAG_SECURE di semua activity sensitif                  │
 │  DriveBackup (opsional)   ── upload file SQLCipher ke scope drive.file              │
 └─────────────────────────────────────────────────────────────────────────────────────┘
@@ -78,7 +78,7 @@ Alasan: Keystore, SQLCipher, BiometricPrompt, dan AutofillService semuanya **nat
 | Temuan v2.0 | Perbaikan di blueprint |
 |---|---|
 | #1 Master password plaintext di SharedPreferences | Password **tidak disimpan**. Hanya `salt`, `wrap_pw`, `wrap_bio` (semua tak berguna tanpa MP atau biometrik). |
-| #2 Autofill tanpa binding domain/paket | `PocketAutofillService` mencocokkan `requesting package` + domain (Digital Asset Links) sebelum menawarkan kredensial. |
+| #2 Autofill tanpa binding domain/paket | `StrongboxAutofillService` mencocokkan `requesting package` + domain (Digital Asset Links) sebelum menawarkan kredensial. |
 | #3 Data vault dilog ke logcat | Kebijakan zero-log untuk rahasia; `BuildConfig.DEBUG`-gated logging non-sensitif saja. |
 | #4 Tidak ada FLAG_SECURE | `SecureScreen.apply(activity)` memasang `FLAG_SECURE` di `onCreate` semua activity vault. |
 | #5 DevOpenHelper drop tabel saat upgrade | `OpenHelper` produksi + migrasi skema bernomor, tidak pernah `dropAllTables`. |
@@ -157,11 +157,11 @@ Hasil: data lama utuh, skema greenDAO tak berubah, tapi kelemahan kunci=password
 ## 7. Struktur berkas referensi
 
 ```
-secure-pocket/
+strongbox/
 ├─ ARCHITECTURE.md                      ← dokumen ini
 ├─ android/
 │  ├─ VaultCryptoPlugin.kt              ← inti: KDF, Keystore-wrap DEK, AES-GCM, migrasi v2
-│  └─ PocketAutofillService.kt          ← autofill dengan binding paket/domain
+│  └─ StrongboxAutofillService.kt          ← autofill dengan binding paket/domain
 └─ src/services/
    ├─ vaultCrypto.ts                    ← antarmuka plugin (typed)
    └─ VaultService.ts                   ← orkestrasi setup/unlock/lock/auto-lock/CRUD/migrasi

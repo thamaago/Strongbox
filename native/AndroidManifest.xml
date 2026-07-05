@@ -9,7 +9,7 @@
     <!-- TIDAK ada BIND_GET_INSTALL_REFERRER_SERVICE / izin iklan. -->
 
     <application
-        android:name=".PocketApp"
+        android:name=".StrongboxApp"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -48,7 +48,7 @@
         <!-- AutofillService dengan binding paket/domain (anti-temuan #2).
              Dilindungi izin sistem; hanya OS yang boleh bind. API 26+. -->
         <service
-            android:name=".PocketAutofillService"
+            android:name=".StrongboxAutofillService"
             android:exported="true"
             android:permission="android.permission.BIND_AUTOFILL_SERVICE">
             <intent-filter>
@@ -68,6 +68,6 @@
     => prefs (blob terbungkus) dan DB tidak diekstrak ke cadangan perangkat.
   - Tidak ada android:debuggable (rilis), tidak ada usesCleartextTraffic.
   - Tidak ada provider Firebase/Crashlytics/Measurement (telemetri opt-in di kode).
-  - PocketApp.onCreate TIDAK menginisialisasi DB diam-diam; DB dibuka hanya
+  - StrongboxApp.onCreate TIDAK menginisialisasi DB diam-diam; DB dibuka hanya
     setelah unlock (anti-temuan #7).
 -->

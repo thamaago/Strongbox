@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { VaultService } from '../services/VaultService';
 import { estimateStrength } from '../services/passwordStrength';
 import { useT } from '../i18n/i18n';
-import { StrengthMeter } from './kit';
+import { StrengthMeter, Icon } from './kit';
+import { useBack } from './useBack';
 
 function LockSeal({ unlocked }: { unlocked: boolean }) {
   return (
@@ -35,6 +36,12 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
   const [hasRec, setHasRec] = useState(false);
   const [recKey, setRecKey] = useState('');
   const [resetWord, setResetWord] = useState('');
+
+  // Back perangkat: tutup panel pemulihan dulu; di layar kunci akar → minimize.
+  useBack(() => {
+    if (recovering) { setRecovering(false); setError(null); return true; }
+    return false;
+  });
 
   useEffect(() => {
     (async () => {
@@ -78,7 +85,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
   // ───────── panel pemulihan ─────────
   if (recovering) {
     return (
-      <div className="stack pad" style={{ justifyContent: 'center', flex: 1 }}>
+      <div className="stack pad unlock-bg" style={{ justifyContent: 'center', flex: 1, padding: 28 }}>
         <LockSeal unlocked={ok} />
         <div className="stack" style={{ gap: 6, textAlign: 'center' }}>
           <span className="eyebrow">{t('common.vault')}</span>
@@ -102,7 +109,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
 
         {error && <p style={{ color: 'var(--alert)', margin: 0, fontSize: 14 }}>{error}</p>}
 
-        <div className="panel stack" style={{ gap: 12, padding: 16 }}>
+        <div className="danger-card stack" style={{ gap: 12 }}>
           <span className="eyebrow" style={{ color: 'var(--alert)' }}>{t('reset.title')}</span>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>{t('reset.warn')}</p>
           <label className="entry-sub">{t('reset.confirm')}</label>
@@ -127,13 +134,23 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
     : mode === 'migrate' ? t('unlock.sub.migrate') : t('unlock.sub.unlock');
 
   return (
-    <div className="stack pad" style={{ justifyContent: 'center', flex: 1 }}>
+    <div className="stack pad unlock-bg" style={{ justifyContent: 'center', flex: 1, padding: 28 }}>
       <LockSeal unlocked={ok} />
       <div className="stack" style={{ gap: 6, textAlign: 'center' }}>
         <span className="eyebrow">{mode === 'migrate' ? t('unlock.eyebrow.migrate') : t('common.vault')}</span>
         <h1>{title}</h1>
         <p className="muted" style={{ margin: 0 }}>{sub}</p>
       </div>
+
+      {mode === 'unlock' && hasBio && (
+        <div className="stack" style={{ gap: 10, alignItems: 'center' }}>
+          <button className="bio-big" disabled={busy} aria-label={t('unlock.btn.bio')}
+            onClick={() => run(() => VaultService.unlockWithBiometric())}>
+            <Icon name="fingerprint" size={40} />
+          </button>
+          <span className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('unlock.bioHint')}</span>
+        </div>
+      )}
 
       <div className="stack" style={{ gap: 12 }}>
         <div className="field">
@@ -174,16 +191,10 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
         )}
         {mode === 'unlock' && (
           <>
-            <button className="btn btn-primary btn-block" disabled={busy || !pw}
+            <button className={hasBio ? 'btn btn-ghost btn-block' : 'btn btn-primary btn-block'} disabled={busy || !pw}
               onClick={() => run(() => VaultService.unlockWithPassword(pw))}>
               {busy ? t('unlock.btn.unlocking') : t('unlock.btn.unlock')}
             </button>
-            {hasBio && (
-              <button className="btn btn-ghost btn-block" disabled={busy}
-                onClick={() => run(() => VaultService.unlockWithBiometric())}>
-                {t('unlock.btn.bio')}
-              </button>
-            )}
             <button className="link-btn" onClick={() => { setRecovering(true); setError(null); }}>
               {t('unlock.forgot')}
             </button>
@@ -194,6 +205,10 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>{t('unlock.min8')}</p>
         )}
       </div>
+
+      {mode === 'setup' && (
+        <p className="entry-sub" style={{ textAlign: 'center', margin: 0 }}>AES-256 · Argon2id · {t('unlock.offline')}</p>
+      )}
     </div>
   );
 }
