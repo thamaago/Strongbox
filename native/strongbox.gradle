@@ -2,11 +2,10 @@
 // Menyimpan semua dependensi native kustom + opsi Kotlin di satu tempat agar
 // penambalan build.gradle yang di-generate Capacitor tetap minimal & stabil.
 
-// Kotlin 2.2 (Capacitor 8): configure compiler options using task configuration
-// This avoids evaluation order issues with the kotlin plugin DSL.
+// Kotlin 2.2 (Capacitor 8): configure compiler options
 tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 
