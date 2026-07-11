@@ -6,7 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.annotation.RequiresApi
 import androidx.fragment.app.FragmentActivity
-import net.sqlcipher.database.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import java.util.UUID
 
 /**
@@ -39,7 +39,9 @@ class SaveCredentialActivity : FragmentActivity() {
         val password = intent.getStringExtra(EXTRA_PASSWORD)
         if (username.isNullOrEmpty() && password.isNullOrEmpty()) return finish()
 
-        BiometricVaultOpener.open(this, "Strongbox", "Simpan kredensial baru",
+        val inId = resources.configuration.locales[0].language == "in"
+        BiometricVaultOpener.open(this, "Strongbox Vault",
+            if (inId) "Simpan kredensial baru" else "Save new credential",
             onReady = { db ->
                 try {
                     insertCredential(db, matchKey, username, password)
@@ -57,12 +59,47 @@ class SaveCredentialActivity : FragmentActivity() {
         val type = parts[0]; val value = parts.getOrNull(1) ?: return
         val now = System.currentTimeMillis()
 
+        // ── Kasus umum: entri utk sumber ini SUDAH ADA → perbarui password
+        //    (jangan buat duplikat setiap kali pengguna menyetujui simpan).
+        val existingId = db.rawQuery(
+            if (type == "app") "SELECT id FROM entries WHERE package_name=? LIMIT 1"
+            else "SELECT id FROM entries WHERE domain=? LIMIT 1",
+            arrayOf(value),
+        ).use { c -> if (c.moveToNext()) c.getString(0) else null }
+
+        if (existingId != null) {
+            if (!password.isNullOrEmpty()) {
+                val updated = db.compileStatement(
+                    "UPDATE fields SET value=? WHERE entry_id=? AND (label='Password' OR secret=1)").apply {
+                    bindString(1, password); bindString(2, existingId)
+                }.executeUpdateDelete()
+                if (updated == 0) {
+                    db.execSQL("INSERT INTO fields(id,entry_id,label,value,secret,position) VALUES(?,?,?,?,?,?)",
+                        arrayOf(UUID.randomUUID().toString(), existingId, "Password", password, 1, 99))
+                }
+            }
+            if (!username.isNullOrEmpty()) {
+                val updated = db.compileStatement(
+                    "UPDATE fields SET value=? WHERE entry_id=? AND label='Username'").apply {
+                    bindString(1, username); bindString(2, existingId)
+                }.executeUpdateDelete()
+                if (updated == 0) {
+                    db.execSQL("INSERT INTO fields(id,entry_id,label,value,secret,position) VALUES(?,?,?,?,?,?)",
+                        arrayOf(UUID.randomUUID().toString(), existingId, "Username", username, 0, 98))
+                }
+            }
+            db.execSQL("UPDATE entries SET updated_at=? WHERE id=?", arrayOf(now, existingId))
+            markSyncDirty(now)
+            return
+        }
+
         // Grup default (buat bila belum ada).
+        val inId = resources.configuration.locales[0].language == "in"
         val groupId = db.rawQuery("SELECT id FROM groups ORDER BY title LIMIT 1", null).use { c ->
             if (c.moveToNext()) c.getString(0) else {
                 val gid = UUID.randomUUID().toString()
                 db.execSQL("INSERT INTO groups(id,title,icon,created_at,updated_at) VALUES(?,?,?,?,?)",
-                    arrayOf(gid, "Umum", null, now, now))
+                    arrayOf(gid, if (inId) "Umum" else "General", null, now, now))
                 gid
             }
         }
@@ -89,6 +126,20 @@ class SaveCredentialActivity : FragmentActivity() {
             db.execSQL("INSERT INTO fields(id,entry_id,label,value,secret,position) VALUES(?,?,?,?,?,?)",
                 arrayOf(UUID.randomUUID().toString(), entryId, "Password", password, 1, pos))
         }
+        markSyncDirty(now)
+    }
+
+    /**
+     * Kontrak sinkron antar perangkat: SEMUA mutasi vault wajib menandai
+     * sync.lastWrite (biasanya via SyncState.touch() di JS). Tulisan dari jalur
+     * native autofill ini pun harus menandainya — tanpa ini, kredensial hasil
+     * autofill tidak pernah ter-push ke perangkat lain.
+     */
+    private fun markSyncDirty(now: Long) {
+        try {
+            getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                .edit().putString("sync.lastWrite", now.toString()).apply()
+        } catch (_: Exception) {}
     }
 
     private fun appLabel(pkg: String): String? = try {

@@ -6,7 +6,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import net.sqlcipher.database.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
@@ -60,10 +60,11 @@ object BiometricVaultOpener {
                         var dek: ByteArray? = null
                         try {
                             dek = c.doFinal(full.copyOfRange(IV_LEN, full.size))
-                            SQLiteDatabase.loadLibs(activity)
+                            System.loadLibrary("sqlcipher")
                             val db = SQLiteDatabase.openOrCreateDatabase(
                                 activity.getDatabasePath(DB_NAME),
-                                "x'${dek.joinToString("") { "%02x".format(it) }}'", null,
+                                "x'${dek.joinToString("") { "%02x".format(it) }}'",
+                                null, null, null,
                             )
                             onReady(db)   // berjalan di thread latar; caller marshal UI sendiri
                         } catch (e: Exception) {

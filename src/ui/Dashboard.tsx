@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { VaultRepository, Entry, Group } from '../services/VaultRepository';
 import { ClipboardSvc } from '../services/clipboard';
 import { analyzeVault, getBreachStatus } from '../services/auditStats';
+import { Preferences } from '@capacitor/preferences';
+import { VaultService } from '../services/VaultService';
+import { LocalBackup } from '../services/localBackup';
 import { EntryEditor } from './EntryEditor';
 import { GeneratorScreen } from './GeneratorScreen';
 import { Settings } from './Settings';
@@ -30,6 +33,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
   const [q, setQ] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [issueCount, setIssueCount] = useState(0);
+  const [backupNudge, setBackupNudge] = useState(false);
   // mode seleksi (operasi massal)
   const [sel, setSel] = useState<Set<string> | null>(null);
   const [pickGroup, setPickGroup] = useState(false);
@@ -44,7 +48,23 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
       const breach = await getBreachStatus();
       setIssueCount(stats.issueEntryCount + (breach?.found ?? 0));
     } catch { /* vault mungkin terkunci di tengah jalan */ }
+    // ajakan backup sekali: ada isi vault tapi belum ada backup apa pun
+    try {
+      const dismissed = (await Preferences.get({ key: 'nudge.backup.done' })).value === '1';
+      if (dismissed) { setBackupNudge(false); return; }
+      const [drive, localSt] = await Promise.all([
+        VaultService.driveStatus().catch(() => ({ signedIn: false, email: '' })),
+        LocalBackup.autoStatus().catch(() => ({ configured: false, lastAuto: 0 })),
+      ]);
+      setBackupNudge(!drive.signedIn && !localSt.configured);
+    } catch { setBackupNudge(false); }
   };
+
+  async function dismissNudge(goSettings: boolean) {
+    await Preferences.set({ key: 'nudge.backup.done', value: '1' });
+    setBackupNudge(false);
+    if (goSettings) setTab('settings');
+  }
   useEffect(() => { void reload(); }, []);
 
   function flash(msg: string) { setToast(msg); setTimeout(() => setToast(null), 1400); }
@@ -197,6 +217,20 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
                   {g.title}<span className="count">{g.count}</span>
                 </button>
               ))}
+            </div>
+          )}
+
+          {!sel && !q && backupNudge && entries.length > 0 && (
+            <div className="pad" style={{ paddingTop: 0, paddingBottom: 8 }}>
+              <div className="panel row" style={{ padding: 14, gap: 12, borderColor: 'rgba(203,164,94,.3)' }}>
+                <div className="grow">
+                  <div className="entry-title" style={{ fontSize: 15 }}>{t('nudge.backup.title')}</div>
+                  <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('nudge.backup.sub')}</div>
+                </div>
+                <button className="btn btn-primary" style={{ minHeight: 40, padding: '0 14px' }}
+                  onClick={() => void dismissNudge(true)}>{t('nudge.backup.cta')}</button>
+                <IconButton icon="close" label={t('nudge.backup.later')} onClick={() => void dismissNudge(false)} />
+              </div>
             </div>
           )}
 

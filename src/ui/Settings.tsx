@@ -8,6 +8,8 @@ import type { Lang } from '../i18n/strings';
 import { IconButton, Icon, Switch, IconName } from './kit';
 import { useBack } from './useBack';
 import { parseImportCsv } from '../services/importCsv';
+import { LocalBackup } from '../services/localBackup';
+import { SyncService } from '../services/sync';
 import { VaultRepository } from '../services/VaultRepository';
 
 export const PREF_AUTOLOCK_MS = 'vault.autoLockMs';
@@ -31,6 +33,8 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
   const [recShown, setRecShown] = useState<string | null>(null);
   const [groupCount, setGroupCount] = useState(0);
   const [sheet, setSheet] = useState<SheetKind>(null);
+  const [syncAuto, setSyncAuto] = useState(false);
+  const [localAuto, setLocalAuto] = useState<{ configured: boolean; lastAuto: number }>({ configured: false, lastAuto: 0 });
 
   const AUTOLOCK_OPTIONS = [
     { key: 'opt.sec30', ms: 30_000 }, { key: 'opt.min1', ms: 60_000 },
@@ -53,6 +57,8 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
       setBstate(await VaultService.getBackupState());
       setHasRec(await VaultService.hasRecoveryKey());
       setGroupCount((await VaultRepository.listGroups()).length);
+      setSyncAuto(await SyncService.isAuto());
+      try { setLocalAuto(await LocalBackup.autoStatus()); } catch { /* web dev */ }
     })();
   }, []);
 
@@ -100,6 +106,20 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
     finally { setBusy(false); }
   }
 
+  async function toggleSync(on: boolean) {
+    setSyncAuto(on);
+    await SyncService.setAuto(on);
+    if (on && !auto.enabled) await toggleAuto(true); // sinkron butuh jadwal push latar
+  }
+  async function pickLocalFolder() {
+    try { setLocalAuto(await LocalBackup.pickAutoFolder()); onMsg(t('lbk.enabled')); }
+    catch (e) { if (!String((e as Error)?.message).includes('cancelled')) onMsg(t('backup.fail')); }
+  }
+  async function disableLocalFolder() {
+    await LocalBackup.disableAutoFolder();
+    setLocalAuto({ configured: false, lastAuto: 0 });
+  }
+
   async function refreshBackupState() {
     try { setBstate(await VaultService.getBackupState()); setLastBackup(await VaultService.lastBackup()); } catch { /* noop */ }
   }
@@ -126,7 +146,27 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
   }
   async function driveSignIn() {
     setBackupBusy('backup');
-    try { setDrive(await VaultService.driveSignIn()); } catch { onMsg(t('backup.fail')); }
+    try {
+      const st = await VaultService.driveSignIn();
+      setDrive(st);
+      if (st.signedIn) {
+        // sekali ketuk = terkonfigurasi penuh: backup harian + sinkron antar perangkat
+        // (tetap bisa dimatikan lewat toggle di bawah)
+        await VaultService.setAutoBackup(true, 24);
+        setAuto({ enabled: true, hours: 24 });
+        await SyncService.setAuto(true);
+        setSyncAuto(true);
+        await refreshBackupState();
+        onMsg(t('backup.allSet'));
+      }
+    }
+    catch (e) {
+      const msg = String((e as Error)?.message ?? '');
+      if (msg.includes('signin_failed_10')) onMsg(t('backup.err.oauth'));       // OAuth client/SHA-1/package tak cocok
+      else if (msg.includes('signin_failed_12501')) onMsg(t('backup.err.cancel'));
+      else if (msg.includes('signin_failed_7')) onMsg(t('backup.err.network'));
+      else onMsg(t('backup.fail'));
+    }
     finally { setBackupBusy(''); }
   }
   async function driveSignOut() {
@@ -272,6 +312,14 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
                 <span>{t('backup.auto')}</span>
                 <Switch on={auto.enabled} onChange={(v) => toggleAuto(v)} />
               </div>
+              <hr className="divider" />
+              <div className="row between" style={{ padding: '12px 16px', gap: 10 }}>
+                <div className="grow">
+                  <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('sync.title')}</div>
+                  <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('sync.sub')}</div>
+                </div>
+                <Switch on={syncAuto} onChange={(v) => toggleSync(v)} />
+              </div>
               {auto.enabled && (
                 <div className="row" style={{ gap: 8, padding: '0 16px 14px' }}>
                   {[['backup.interval.daily', 24], ['backup.interval.weekly', 168]].map(([k, h]) => (
@@ -282,6 +330,27 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
                 </div>
               )}
             </>
+          )}
+          <hr className="divider" />
+          {localAuto.configured ? (
+            <div className="row between" style={{ padding: '12px 16px', gap: 10 }}>
+              <div className="grow">
+                <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('lbk.title')}</div>
+                <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
+                  {localAuto.lastAuto ? t('lbk.last', { when: new Date(localAuto.lastAuto).toLocaleString() }) : t('lbk.on')}
+                </div>
+              </div>
+              <button className="btn btn-ghost" style={{ minHeight: 40, padding: '0 14px' }}
+                onClick={disableLocalFolder}>{t('lbk.off')}</button>
+            </div>
+          ) : (
+            <div className="entry" onClick={pickLocalFolder}>
+              <div className="grow">
+                <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('lbk.title')}</div>
+                <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('lbk.sub')}</div>
+              </div>
+              <span className="chev"><Icon name="next" size={18} /></span>
+            </div>
           )}
           <hr className="divider" />
           <div className="entry" onClick={backupBusy ? undefined : exportLocal}>

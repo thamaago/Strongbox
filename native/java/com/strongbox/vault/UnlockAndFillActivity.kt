@@ -12,7 +12,7 @@ import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
 import androidx.annotation.RequiresApi
 import androidx.fragment.app.FragmentActivity
-import net.sqlcipher.database.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -46,7 +46,9 @@ class UnlockAndFillActivity : FragmentActivity() {
         usernameId = intent.getParcelableExtra(EXTRA_USERNAME_ID)
         passwordId = intent.getParcelableExtra(EXTRA_PASSWORD_ID)
 
-        BiometricVaultOpener.open(this, "Strongbox", "Isi otomatis kredensial",
+        val inId = resources.configuration.locales[0].language == "in"
+        BiometricVaultOpener.open(this, "Strongbox Vault",
+            if (inId) "Isi otomatis kredensial" else "Autofill credentials",
             onReady = { db ->
                 val response = try { buildResponse(db) } finally { db.close() }
                 runOnUiThread { finishWith(response) }

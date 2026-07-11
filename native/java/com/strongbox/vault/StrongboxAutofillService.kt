@@ -56,8 +56,10 @@ class StrongboxAutofillService : AutofillService() {
 
         // (3) Bangun dataset yang DIKUNCI: butuh autentikasi sebelum mengisi.
         //     Kita TIDAK membaca DEK/nilai di sini — hanya menyiapkan UI terkunci.
+        val inId = resources.configuration.locales[0].language == "in"
         val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
-            setTextViewText(android.R.id.text1, "Strongbox — buka untuk mengisi")
+            setTextViewText(android.R.id.text1,
+                if (inId) "Strongbox Vault — buka untuk mengisi" else "Strongbox Vault — unlock to fill")
         }
 
         val datasetBuilder = Dataset.Builder(presentation)
@@ -123,8 +125,22 @@ class StrongboxAutofillService : AutofillService() {
         if (matchKey == null || (username == null && password == null)) return callback.onSuccess()
 
         // Penyimpanan butuh unlock + DB → delegasikan ke activity (biometrik).
-        startActivity(SaveCredentialActivity.intentFor(this, serializeMatchKey(matchKey), username, password))
-        callback.onSuccess()
+        // PENTING: startActivity() langsung dari service DIBLOKIR oleh pembatasan
+        // background-activity-launch (API 29+) — dialog simpan tak pernah muncul.
+        // Jalur resmi: kembalikan IntentSender lewat callback (API 28+); OS yang
+        // meluncurkannya atas nama kita.
+        val saveIntent = SaveCredentialActivity.intentFor(this, serializeMatchKey(matchKey), username, password)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            var flags = android.app.PendingIntent.FLAG_CANCEL_CURRENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                flags = flags or android.app.PendingIntent.FLAG_IMMUTABLE
+            }
+            val pi = android.app.PendingIntent.getActivity(this, 7001, saveIntent, flags)
+            callback.onSuccess(pi.intentSender)
+        } else {
+            startActivity(saveIntent)   // pra-API 28: BAL belum dibatasi
+            callback.onSuccess()
+        }
     }
 
     // ─────────────────── Pencocokan sumber (anti-phishing) ───────────────────

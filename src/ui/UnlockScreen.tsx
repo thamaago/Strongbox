@@ -4,6 +4,7 @@ import { estimateStrength } from '../services/passwordStrength';
 import { useT } from '../i18n/i18n';
 import { StrengthMeter, Icon } from './kit';
 import { useBack } from './useBack';
+import { SyncService, SyncDecision } from '../services/sync';
 
 function LockSeal({ unlocked }: { unlocked: boolean }) {
   return (
@@ -43,6 +44,37 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
     return false;
   });
 
+  const [sync, setSync] = useState<'idle' | 'checking' | 'pulled' | 'conflict'>('idle');
+  const [syncBusy, setSyncBusy] = useState(false);
+  // Gerbang: unlock DILARANG saat sinkron menyentuh app.db (checking/pull/konflik)
+  const syncBlocking = sync === 'checking' || sync === 'conflict' || syncBusy;
+
+  // Sinkron antar perangkat: dievaluasi SAAT TERKUNCI (titik teraman — tak ada
+  // koneksi DB terbuka, tak ada editan berjalan). Pull otomatis hanya bila
+  // tidak ada perubahan lokal yang belum terunggah; selain itu tanya pengguna.
+  useEffect(() => {
+    (async () => {
+      try {
+        if (!(await VaultService.isSetup())) return;
+        setSync('checking');
+        const d: SyncDecision = await SyncService.decide();
+        if (d.kind === 'pull') { await SyncService.pull(); setSync('pulled'); }
+        else if (d.kind === 'conflict') setSync('conflict');
+        else if (d.kind === 'push') { await SyncService.push(); setSync('idle'); }
+        else setSync('idle');
+      } catch { setSync('idle'); }
+    })();
+  }, []);
+
+  async function resolveConflict(useCloud: boolean) {
+    setSyncBusy(true);
+    try {
+      if (useCloud) { await SyncService.pull(); setSync('pulled'); }
+      else { await SyncService.push(); setSync('idle'); }
+    } catch { setSync('idle'); }
+    finally { setSyncBusy(false); }
+  }
+
   useEffect(() => {
     (async () => {
       const setup = await VaultService.isSetup();
@@ -63,6 +95,10 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
       setTimeout(onUnlocked, 450);
     } catch (e: any) {
       const msg = String(e?.message ?? e);
+      // Batal biometrik = keputusan pengguna, bukan kegagalan:
+      // 13 = tombol negatif ("Gunakan master password"), 10 = dibatalkan pengguna,
+      // 5 = dibatalkan sistem. Kembali senyap ke layar tanpa pesan error.
+      if (/biometric_error_(13|10|5):/.test(msg)) { setBusy(false); return; }
       setError(
         msg.includes('invalid_password') ? t('unlock.err.invalid')
         : msg.includes('invalid_recovery_key') ? t('recovery.invalid')
@@ -85,7 +121,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
   // ───────── panel pemulihan ─────────
   if (recovering) {
     return (
-      <div className="stack pad unlock-bg" style={{ justifyContent: 'center', flex: 1, padding: 28 }}>
+      <div className="stack pad unlock-bg" style={{ justifyContent: 'center', flex: 1, padding: 'calc(28px + var(--safe-t)) 28px calc(28px + var(--safe-b))' }}>
         <LockSeal unlocked={ok} />
         <div className="stack" style={{ gap: 6, textAlign: 'center' }}>
           <span className="eyebrow">{t('common.vault')}</span>
@@ -134,7 +170,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
     : mode === 'migrate' ? t('unlock.sub.migrate') : t('unlock.sub.unlock');
 
   return (
-    <div className="stack pad unlock-bg" style={{ justifyContent: 'center', flex: 1, padding: 28 }}>
+    <div className="stack pad unlock-bg" style={{ justifyContent: 'center', flex: 1, padding: 'calc(28px + var(--safe-t)) 28px calc(28px + var(--safe-b))' }}>
       <LockSeal unlocked={ok} />
       <div className="stack" style={{ gap: 6, textAlign: 'center' }}>
         <span className="eyebrow">{mode === 'migrate' ? t('unlock.eyebrow.migrate') : t('common.vault')}</span>
@@ -142,9 +178,27 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
         <p className="muted" style={{ margin: 0 }}>{sub}</p>
       </div>
 
+      {mode === 'unlock' && sync !== 'idle' && (
+        <div className="panel stack" style={{ gap: 10, padding: 14, borderColor: 'rgba(203,164,94,.3)' }}>
+          {sync === 'checking' && <span className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('sync.checking')}</span>}
+          {sync === 'pulled' && <span className="entry-sub" style={{ fontFamily: 'var(--body)', color: 'var(--good)' }}>{t('sync.pulled')}</span>}
+          {sync === 'conflict' && (
+            <>
+              <span style={{ fontSize: 14 }}>{t('sync.conflict')}</span>
+              <div className="row" style={{ gap: 8 }}>
+                <button className="btn btn-ghost grow" disabled={syncBusy}
+                  onClick={() => void resolveConflict(false)}>{t('sync.keepLocal')}</button>
+                <button className="btn btn-primary grow" disabled={syncBusy}
+                  onClick={() => void resolveConflict(true)}>{t('sync.takeCloud')}</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {mode === 'unlock' && hasBio && (
         <div className="stack" style={{ gap: 10, alignItems: 'center' }}>
-          <button className="bio-big" disabled={busy} aria-label={t('unlock.btn.bio')}
+          <button className="bio-big" disabled={busy || syncBlocking} aria-label={t('unlock.btn.bio')}
             onClick={() => run(() => VaultService.unlockWithBiometric())}>
             <Icon name="fingerprint" size={40} />
           </button>
@@ -191,7 +245,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
         )}
         {mode === 'unlock' && (
           <>
-            <button className={hasBio ? 'btn btn-ghost btn-block' : 'btn btn-primary btn-block'} disabled={busy || !pw}
+            <button className={hasBio ? 'btn btn-ghost btn-block' : 'btn btn-primary btn-block'} disabled={busy || !pw || syncBlocking}
               onClick={() => run(() => VaultService.unlockWithPassword(pw))}>
               {busy ? t('unlock.btn.unlocking') : t('unlock.btn.unlock')}
             </button>

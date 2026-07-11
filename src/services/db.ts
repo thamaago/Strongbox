@@ -78,8 +78,19 @@ export const Db = {
       },
     ];
     for (let v = cur; v < migrations.length; v++) {
-      await migrations[v]();
-      await this.run(`PRAGMA user_version = ${v + 1}`);
+      // Transaksi per-migrasi: bila app terbunuh di tengah migrasi multi-statement,
+      // SEMUA statement + kenaikan user_version batal bersama. Tanpa ini, migrasi
+      // separuh-jalan (mis. satu dari dua ALTER) membuat jalankan-ulang gagal
+      // permanen dengan "duplicate column name" → vault tak bisa dibuka.
+      await this.run('BEGIN IMMEDIATE');
+      try {
+        await migrations[v]();
+        await this.run(`PRAGMA user_version = ${v + 1}`);
+        await this.run('COMMIT');
+      } catch (e) {
+        try { await this.run('ROLLBACK'); } catch { /* koneksi mungkin mati */ }
+        throw e;
+      }
     }
   },
 };

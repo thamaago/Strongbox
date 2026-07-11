@@ -6,7 +6,7 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
-import net.sqlcipher.database.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import java.io.File
 
 /**
@@ -27,7 +27,9 @@ class SqlCipherPlugin : Plugin() {
     private var db: SQLiteDatabase? = null
 
     override fun load() {
-        SQLiteDatabase.loadLibs(context)
+        // sqlcipher-android (penerus android-database-sqlcipher yang dihentikan):
+        // wajib utk dukungan 16 KB page size (syarat Play utk target API 35+).
+        System.loadLibrary("sqlcipher")
     }
 
     private fun dbFile(name: String): File =
@@ -57,7 +59,7 @@ class SqlCipherPlugin : Plugin() {
         val keyHex = call.getString("keyHex") ?: return call.reject("keyHex required")
         try {
             db?.close()
-            db = SQLiteDatabase.openOrCreateDatabase(dbFile(name), rawKey(keyHex), null)
+            db = SQLiteDatabase.openOrCreateDatabase(dbFile(name), rawKey(keyHex), null, null, null)
             applyLowMemoryPragmas(db!!)
             db!!.rawQuery("SELECT count(*) FROM sqlite_master", null).use { /* validasi kunci */ }
             call.resolve(JSObject().put("ok", true))
@@ -107,7 +109,7 @@ class SqlCipherPlugin : Plugin() {
             ?: return call.reject("newKeyHex required")
         try {
             // Buka dengan password lama (v2.0 memakai password sebagai passphrase KDF).
-            val tmp = SQLiteDatabase.openOrCreateDatabase(dbFile(name), oldPassword, null)
+            val tmp = SQLiteDatabase.openOrCreateDatabase(dbFile(name), oldPassword, null, null, null)
             tmp.rawExecSQL("PRAGMA rekey = \"${rawKey(newKeyHex)}\";")
             tmp.close()
             call.resolve(JSObject().put("ok", true))

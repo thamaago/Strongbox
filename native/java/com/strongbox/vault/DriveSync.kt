@@ -61,6 +61,24 @@ object DriveSync {
             .put("sha256", sha).put("time", System.currentTimeMillis())
     }
 
+    // ─────────────── metadata jarak jauh (untuk sinkron antar perangkat) ───────────────
+
+    /** @return JSONObject {exists, ts, sha256} — ts=0 bila properti tak ada. */
+    fun fetchMeta(token: String): JSONObject {
+        val folderId = ensureFolder(token)
+        val fileId = findFile(token, folderId) ?: return JSONObject().put("exists", false)
+        val req = Request.Builder()
+            .url("$API/files/$fileId?fields=appProperties")
+            .header("Authorization", "Bearer $token").get().build()
+        http.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) throw RuntimeException("meta_failed_${res.code}")
+            val props = JSONObject(res.body!!.string()).optJSONObject("appProperties") ?: JSONObject()
+            return JSONObject().put("exists", true)
+                .put("ts", props.optString("ts").toLongOrNull() ?: 0L)
+                .put("sha256", props.optString("sha256"))
+        }
+    }
+
     // ─────────────── restore ───────────────
 
     fun restoreBackup(ctx: Context, token: String): JSONObject {

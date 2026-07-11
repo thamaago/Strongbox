@@ -5,6 +5,7 @@ import { ClipboardSvc } from '../services/clipboard';
 import { initLang } from '../i18n/i18n';
 import { PREF_AUTOLOCK_MS } from './Settings';
 import { initBackButton } from '../services/backButton';
+import { SyncService } from '../services/sync';
 import { useT } from '../i18n/i18n';
 import { Icon } from './kit';
 import { UnlockScreen } from './UnlockScreen';
@@ -31,7 +32,10 @@ export default function App() {
       const unlocked = await VaultService.isUnlocked();
       if (mounted) setView(unlocked ? 'unlocked' : 'locked');
     })();
-    const off = VaultService.onUnlockChange((u) => setView(u ? 'unlocked' : 'locked'));
+    const off = VaultService.onUnlockChange((u) => {
+      setView(u ? 'unlocked' : 'locked');
+      if (!u) void SyncService.onLocked(); // checkpoint: dorong perubahan lokal ke Drive
+    });
     const offWarn = VaultService.onLockWarning(setLockDeadline);
     return () => { mounted = false; off(); offWarn(); };
   }, []);

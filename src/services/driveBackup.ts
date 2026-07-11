@@ -8,6 +8,7 @@ export interface RestoreResult { ok: true; size: number; time: number }
 export interface DriveBackupPlugin {
   /** Login Google + minta izin scope drive.file. */
   signIn(): Promise<{ signedIn: boolean; email: string }>;
+  remoteMeta(): Promise<{ signedIn: boolean; exists: boolean; ts?: number; sha256?: string }>;
   signOut(): Promise<{ signedIn: false }>;
   status(): Promise<DriveStatus>;
   /** Unggah file SQLCipher app.db (terenkripsi) + simpan SHA-256. */

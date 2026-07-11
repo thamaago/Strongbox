@@ -526,10 +526,16 @@ class VaultCryptoPlugin : Plugin() {
                         call.reject("biometric_error_$code: $msg")
                     }
                 })
+            val inId = activity.resources.configuration.locales[0].language == "in"
             val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle(if (encrypt) "Aktifkan buka cepat" else "Buka Strongbox")
-                .setSubtitle("Verifikasi biometrik")
-                .setNegativeButtonText("Gunakan master password")
+                .setTitle(when {
+                    encrypt && inId -> "Aktifkan buka cepat"
+                    encrypt -> "Enable quick unlock"
+                    inId -> "Buka Strongbox Vault"
+                    else -> "Unlock Strongbox Vault"
+                })
+                .setSubtitle(if (inId) "Verifikasi biometrik" else "Biometric verification")
+                .setNegativeButtonText(if (inId) "Gunakan master password" else "Use master password")
                 .setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .build()
             prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))

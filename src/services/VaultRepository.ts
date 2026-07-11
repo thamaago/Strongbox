@@ -47,6 +47,7 @@ export const VaultRepository = {
     const g: Group = { id: uuid(), title, icon };
     await Db.run('INSERT INTO groups(id,title,icon,created_at,updated_at) VALUES(?,?,?,?,?)',
       [g.id, g.title, g.icon ?? null, now(), now()]);
+    void SyncState.touch();
     return g;
   },
   async listGroupsWithCounts(): Promise<Array<Group & { count: number }>> {
@@ -61,12 +62,14 @@ export const VaultRepository = {
   },
   async renameGroup(id: string, title: string): Promise<void> {
     await Db.run('UPDATE groups SET title=?, updated_at=? WHERE id=?', [title, now(), id]);
+    void SyncState.touch();
   },
   /** Hapus grup setelah memindahkan kredensialnya ke grup tujuan (tanpa kehilangan data). */
   async deleteGroup(id: string, reassignToId: string): Promise<void> {
     if (id === reassignToId) return;
     await Db.run('UPDATE entries SET group_id=?, updated_at=? WHERE group_id=?', [reassignToId, now(), id]);
     await Db.run('DELETE FROM groups WHERE id=?', [id]);
+    void SyncState.touch();
   },
 
   // ── entries ──
@@ -78,6 +81,7 @@ export const VaultRepository = {
   },
   async setFavorite(id: string, fav: boolean): Promise<void> {
     await Db.run('UPDATE entries SET favorite=?, updated_at=? WHERE id=?', [fav ? 1 : 0, now(), id]);
+    void SyncState.touch();
   },
   /** Pindahkan banyak entri ke satu grup (operasi massal). */
   async bulkMove(ids: string[], groupId: string): Promise<void> {
@@ -85,12 +89,14 @@ export const VaultRepository = {
     const marks = ids.map(() => '?').join(',');
     await Db.run(`UPDATE entries SET group_id=?, updated_at=? WHERE id IN (${marks})`,
       [groupId, now(), ...ids]);
+    void SyncState.touch();
   },
   /** Hapus banyak entri (CASCADE membersihkan fields). */
   async bulkDelete(ids: string[]): Promise<void> {
     if (!ids.length) return;
     const marks = ids.map(() => '?').join(',');
     await Db.run(`DELETE FROM entries WHERE id IN (${marks})`, ids);
+    void SyncState.touch();
   },
   async search(term: string): Promise<Entry[]> {
     const like = `%${term}%`;
@@ -143,10 +149,12 @@ export const VaultRepository = {
       await Db.run('INSERT INTO fields(id,entry_id,label,value,secret,position,kind) VALUES(?,?,?,?,?,?,?)',
         [uuid(), id, f.label, f.value, f.secret ? 1 : 0, pos++, f.kind ?? 'text']);
     }
+    void SyncState.touch();
     return id;
   },
   async deleteEntry(id: string): Promise<void> {
     await Db.run('DELETE FROM entries WHERE id=?', [id]); // CASCADE menghapus fields
+    void SyncState.touch();
   },
 
   /** Untuk autofill: cari kredensial yang TERIKAT domain/paket peminta. */

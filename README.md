@@ -92,6 +92,8 @@ strongbox/
 | Pengaturan: 3 grup + sheet pemilih (kunci otomatis/clipboard/bahasa) | ✅ |
 | Unlock biometric-first: tombol sidik jari 84px | ✅ |
 | Ikon app (launcher legacy + adaptif + monokrom Android 13) & splash bermerek | ✅ |
+| Backup lokal otomatis ke folder pilihan (SAF, rotasi 7 berkas, tanpa akun) | ✅ |
+| Sinkron antar perangkat (akun Google sama): LWW + penjaga konflik, pull saat terkunci, push saat lock | ✅ |
 | Backup file lokal terenkripsi (ekspor/impor .strongbox via SAF) | ✅ |
 | Optimasi memori (Argon2 bertingkat, pragma SQLCipher, backup streaming) + minSdk 21 | ✅ |
 

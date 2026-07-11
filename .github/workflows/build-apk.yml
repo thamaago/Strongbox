@@ -31,10 +31,26 @@ jobs:
 
       - name: Install SDK packages
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+
+      - name: Restore fixed debug keystore (untuk SHA-1 stabil / login Google)
+        env:
+          DEBUG_KS_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KS_B64" ]; then
+            mkdir -p ~/.android
+            echo "$DEBUG_KS_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Debug keystore tetap dipulihkan — SHA-1 konsisten antar build:"
+            keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey \
+              -storepass android -keypass android | grep "SHA1:" || true
+          else
+            echo "PERINGATAN: secret ANDROID_DEBUG_KEYSTORE_B64 tidak diset."
+            echo "SHA-1 debug akan BERBEDA di tiap build → login Google (Drive) akan gagal (kode 10)."
+            echo "Lihat README bagian 'Login Google (Drive) gagal'."
+          fi
 
       - name: Build web (Vite)
         run: npm run build
