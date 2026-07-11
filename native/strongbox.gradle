@@ -2,9 +2,13 @@
 // Menyimpan semua dependensi native kustom + opsi Kotlin di satu tempat agar
 // penambalan build.gradle yang di-generate Capacitor tetap minimal & stabil.
 
-android {
-    // AGP 8.13 / Capacitor 8 memakai Java 17.
-    kotlinOptions { jvmTarget = "17" }
+// Kotlin 2.2 (Capacitor 8): blok kotlinOptions{} sudah DIHAPUS (melempar error).
+// Pengganti resmi: ekstensi kotlin { compilerOptions { ... } }.
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 // Java 17 tetap didukung AGP 8.13
+    }
 }
 
 dependencies {

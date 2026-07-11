@@ -5,6 +5,16 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+### Fixed
+- **Build CI gagal pasca-upgrade Capacitor 8** (BUILD FAILED di langkah Gradle):
+  dua akar — pin Kotlin 1.9.24 di `apply-native.mjs` (KGP 1.9 tak bisa membaca
+  metadata biner Kotlin 2.x milik capacitor-android/androidx; wajib **2.2.20**
+  sesuai panduan resmi Cap 8) dan blok `kotlinOptions{}` di `strongbox.gradle`
+  yang di Kotlin 2.2 sudah dihapus (melempar error) → diganti
+  `kotlin { compilerOptions { jvmTarget } }`. Bonus pengerasan: fallback prepend
+  buildscript bila format template berubah, assertion keras anti-gagal-senyap,
+  dan `density` di configChanges (wajib Cap 8).
+
 ### Changed
 - **Target API 36 (Android 16)** — memenuhi syarat Play 31 Agt 2026: upgrade ke
   **Capacitor 8** (semua `@capacitor/*` ^8, SDK 36 natif), workflow CI menginstal

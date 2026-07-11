@@ -12,7 +12,7 @@ const ANDROID = path.join(ROOT, 'android');
 const PKG_PATH = path.join('com', 'strongbox', 'vault');
 const JAVA_DIR = path.join(ANDROID, 'app', 'src', 'main', 'java', PKG_PATH);
 const RES_DIR = path.join(ANDROID, 'app', 'src', 'main', 'res');
-const KOTLIN_VERSION = '1.9.24';
+const KOTLIN_VERSION = '2.2.20'; // WAJIB selaras Capacitor 8 (Kotlin 2.x); KGP 1.9 tak bisa membaca metadata Kotlin 2
 
 const log = (m) => console.log(`[apply-native] ${m}`);
 
@@ -60,13 +60,18 @@ async function main() {
   //    kompatibel dengan AGP 8.2 bawaan Capacitor 6.
 
   // 4) root build.gradle → tambah classpath Kotlin Gradle plugin.
+  //    Regex utama menyisipkan di sebelah classpath AGP; bila format template
+  //    berubah, fallback: prepend blok buildscript utuh (Gradle mengizinkan
+  //    beberapa blok buildscript).
   const rootGradle = path.join(ANDROID, 'build.gradle');
   await patchFile(rootGradle, 'android/build.gradle (kotlin classpath)', (s) => {
     if (s.includes('kotlin-gradle-plugin')) return s;
-    return s.replace(
+    const patched = s.replace(
       /(classpath\s+['"]com\.android\.tools\.build:gradle:[^'"]+['"])/,
       `$1\n        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:${KOTLIN_VERSION}"`,
     );
+    if (patched !== s) return patched;
+    return `buildscript {\n    repositories { google(); mavenCentral() }\n    dependencies { classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:${KOTLIN_VERSION}" }\n}\n` + s;
   });
 
   // 5) app/build.gradle → apply plugin Kotlin + apply from strongbox.gradle.
@@ -84,6 +89,16 @@ async function main() {
     }
     return out;
   });
+
+  // 6) Assertion keras — kegagalan patch harus MELEDAK di CI, bukan senyap
+  //    (pelajaran: replace berbasis teks bisa gagal tanpa suara).
+  const rootNow = await fs.readFile(rootGradle, 'utf8');
+  const appNow = await fs.readFile(appGradle, 'utf8');
+  const problems = [];
+  if (!rootNow.includes('kotlin-gradle-plugin')) problems.push('root build.gradle tanpa kotlin-gradle-plugin');
+  if (!appNow.includes('org.jetbrains.kotlin.android')) problems.push('app build.gradle tanpa plugin kotlin.android');
+  if (!appNow.includes('native/strongbox.gradle')) problems.push('app build.gradle tanpa apply strongbox.gradle');
+  if (problems.length) throw new Error('apply-native GAGAL: ' + problems.join('; '));
 
   log('done.');
 }
