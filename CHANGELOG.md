@@ -14,6 +14,12 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   `kotlin { compilerOptions { jvmTarget } }`. Bonus pengerasan: fallback prepend
   buildscript bila format template berubah, assertion keras anti-gagal-senyap,
   dan `density` di configChanges (wajib Cap 8).
+- **Build CI run #2 (getMissingProperty strongbox.gradle)**: sisipan plugin Kotlin
+  kini mendukung dua format template (`apply plugin:` legacy DAN `plugins{}` DSL),
+  konfigurasi jvmTarget pindah ke `tasks.withType(KotlinCompile)` (resolusi
+  ekstensi tak andal di script apply-from), dan kedua format diuji simulasi
+  lokal sebelum push. Assertion kini mencetak kepala kedua build.gradle saat
+  gagal untuk diagnosis cepat.
 
 ### Changed
 - **Target API 36 (Android 16)** — memenuhi syarat Play 31 Agt 2026: upgrade ke
@@ -25,6 +31,12 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   back-stack LIFO, dan safe-area unlock screen.
 
 ### Added
+- **Tim subagen berwilayah**: 6 agen pemilik (`kripto-vault`, `data-vault`,
+  `antarmuka`, `backup-sinkron`, `native-android`, `rilis-ci`) dengan batas berkas
+  tegas (53 berkas terpetakan, nol tak-bertuan/rebutan), penjaga gerbang
+  **`auditor-akhir`** (read-only, fokus retakan antar-wilayah, vonis LULUS/TERTAHAN),
+  register temuan permanen `.claude/temuan.md` (T-001…T-007 di-backfill dari audit
+  terdahulu), serta command `/tim` dan `/temuan`.
 - Devkit Claude Code diperluas mengikuti pola everything-claude-code: lima
   **skills** (security-review, native-overlay, crypto-invariants,
   verification-loop, continuous-learning), sistem **instincts** (memori pola

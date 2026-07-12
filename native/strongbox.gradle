@@ -2,12 +2,12 @@
 // Menyimpan semua dependensi native kustom + opsi Kotlin di satu tempat agar
 // penambalan build.gradle yang di-generate Capacitor tetap minimal & stabil.
 
-// Kotlin 2.2 (Capacitor 8): blok kotlinOptions{} sudah DIHAPUS (melempar error).
-// Pengganti resmi: ekstensi kotlin { compilerOptions { ... } }.
-
-kotlin {
+// Kotlin 2.2 (Capacitor 8): kotlinOptions{} dihapus. Konfigurasi lewat tasks
+// (bukan ekstensi `kotlin{}`) karena resolusi ekstensi TIDAK andal di dalam
+// script yang di-`apply from:` — tasks API selalu tersedia.
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
     compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 // Java 17 tetap didukung AGP 8.13
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 // Java 17 didukung AGP 8.13
     }
 }
 

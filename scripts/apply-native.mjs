@@ -75,14 +75,19 @@ async function main() {
   });
 
   // 5) app/build.gradle → apply plugin Kotlin + apply from strongbox.gradle.
+  //    Template Capacitor bisa memakai format lama (`apply plugin: '...'`) ATAU
+  //    plugins DSL (`plugins { id '...' }`) — dukung keduanya.
   const appGradle = path.join(ANDROID, 'app', 'build.gradle');
   await patchFile(appGradle, 'app/build.gradle (kotlin + deps)', (s) => {
     let out = s;
-    if (!out.includes("org.jetbrains.kotlin.android")) {
-      out = out.replace(
-        /(apply plugin:\s*['"]com\.android\.application['"])/,
-        `$1\napply plugin: 'org.jetbrains.kotlin.android'`,
-      );
+    if (!out.includes('org.jetbrains.kotlin.android')) {
+      const legacy = /(apply plugin:\s*['"]com\.android\.application['"])/;
+      const dsl = /(plugins\s*\{[^}]*?id\s+['"]com\.android\.application['"][^\n]*)/;
+      if (legacy.test(out)) {
+        out = out.replace(legacy, `$1\napply plugin: 'org.jetbrains.kotlin.android'`);
+      } else if (dsl.test(out)) {
+        out = out.replace(dsl, `$1\n    id 'org.jetbrains.kotlin.android'`);
+      }
     }
     if (!out.includes('native/strongbox.gradle')) {
       out += `\napply from: "${'${rootDir}'}/../native/strongbox.gradle"\n`;
@@ -98,7 +103,13 @@ async function main() {
   if (!rootNow.includes('kotlin-gradle-plugin')) problems.push('root build.gradle tanpa kotlin-gradle-plugin');
   if (!appNow.includes('org.jetbrains.kotlin.android')) problems.push('app build.gradle tanpa plugin kotlin.android');
   if (!appNow.includes('native/strongbox.gradle')) problems.push('app build.gradle tanpa apply strongbox.gradle');
-  if (problems.length) throw new Error('apply-native GAGAL: ' + problems.join('; '));
+  if (problems.length) {
+    console.error('── kepala android/build.gradle ──');
+    console.error(rootNow.split('\n').slice(0, 25).join('\n'));
+    console.error('── kepala app/build.gradle ──');
+    console.error(appNow.split('\n').slice(0, 25).join('\n'));
+    throw new Error('apply-native GAGAL: ' + problems.join('; '));
+  }
 
   log('done.');
 }
