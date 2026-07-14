@@ -15,8 +15,13 @@
 tasks.configureEach { t ->
     if (t.class.name.contains('org.jetbrains.kotlin.gradle.tasks.KotlinCompile')) {
         def jvmTargetCls = t.class.classLoader.loadClass('org.jetbrains.kotlin.gradle.dsl.JvmTarget')
-        def jvm17 = jvmTargetCls.getMethod('fromTarget', String).invoke(null, '17') // Java 17 didukung AGP 8.13
-        t.compilerOptions.jvmTarget.set(jvm17)
+        // '21' MENGIKUTI sourceCompatibility template Capacitor 8 (JavaVersion.VERSION_21).
+        // Wajib sama persis: bila Kotlin 17 vs Java 21, Gradle gagal dengan
+        // "jvm target compatibility should be set to the same Java version".
+        // CI memasang JDK 21 (java-version di ketiga workflow) — error
+        // "invalid source release: 21" pada 2026-07-13 terjadi karena CI masih JDK 17.
+        def jvm = jvmTargetCls.getMethod('fromTarget', String).invoke(null, '21')
+        t.compilerOptions.jvmTarget.set(jvm)
     }
 }
 

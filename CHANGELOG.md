@@ -6,6 +6,12 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 ## [Unreleased]
 
 ### Fixed
+- **Build CI gagal — `invalid source release: 21` (T-020)**: template Capacitor 8
+  memakai `sourceCompatibility 21`, tetapi ketiga workflow CI masih memasang
+  JDK 17. JDK dinaikkan ke 21 di `build-apk.yml`, `build-apk-legacy.yml`,
+  `release-aab.yml`; `jvmTarget` Kotlin di `strongbox.gradle` ikut disamakan
+  17→21 (bila beda, Gradle menolak: "jvm target compatibility should be set
+  to the same Java version").
 - **Build CI gagal — `MissingPropertyException: unknown property 'org'` (T-019)**:
   `strongbox.gradle` merujuk kelas `org.jetbrains.kotlin...KotlinCompile` secara
   literal, padahal script yang di-`apply from:` tidak ikut classpath buildscript

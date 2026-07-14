@@ -1,3 +1,19 @@
+## CP-008 — 2026-07-13 — Fix build CI: JDK 17→21 (invalid source release: 21)
+- Wilayah tersentuh: rilis-ci (.github/workflows/build-apk.yml, build-apk-legacy.yml,
+  release-aab.yml, native/strongbox.gradle)
+- Ringkasan perubahan: error CI kedua pasca-fix T-019. Template Capacitor 8
+  memakai sourceCompatibility 21; CI masih JDK 17 → javac menolak `-source 21`.
+  JDK dinaikkan ke 21 di ketiga workflow; jvmTarget Kotlin di strongbox.gradle
+  disamakan 17→21 (wajib identik dengan Java, kalau tidak Gradle gagal dengan
+  error jvm target compatibility). Grep menyeluruh: tak ada referensi versi
+  Java lain yang bentrok. CATATAN JUJUR: build penuh tetap tak bisa diuji di
+  sandbox (tanpa Android SDK) — bukti final = run CI berikutnya.
+- Titik rollback: non-git — `strongbox-CP-008-2026-07-13.zip`. Sebelumnya: CP-007
+  (build PASTI gagal di CP-007: JDK mismatch).
+- Risiko bila di-rollback: build CI kembali gagal 100% di tahap compile Java.
+- Cara verifikasi setelah rollback: workflow build-apk gagal dgn error persis
+  log 2026-07-13 kedua.
+- Status: TIDAK DISARANKAN rollback (CP-007 mengandung build breaker)
 ## CP-007 — 2026-07-13 — Fix build CI: MissingPropertyException 'org' di strongbox.gradle
 - Wilayah tersentuh: rilis-ci (native/strongbox.gradle)
 - Ringkasan perubahan: build GitHub Actions gagal di baris 11 strongbox.gradle —
