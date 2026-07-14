@@ -1,0 +1,94 @@
+name: Build APK (LEGACY Capacitor 6 — uji perangkat saja)
+
+# ⚠️ JALUR CADANGAN, BUKAN JALUR RILIS.
+#
+# Tujuan: menghasilkan APK yang BISA DIPASANG hari ini untuk uji perangkat,
+# memakai konfigurasi build yang terbukti pernah compile (Capacitor 6 + Kotlin
+# 1.9 + SDK 34), TANPA mengorbankan satu pun fitur/perbaikan terbaru — seluruh
+# kode aplikasi (sinkron, backup lokal, perbaikan autofill, migrasi transaksional)
+# tetap versi terkini.
+#
+# ⛔ APK dari workflow ini TIDAK BOLEH dirilis ke Google Play: target API 34
+#    di bawah syarat minimum Play (35, dan 36 mulai 31 Agt 2026).
+#    Jalur rilis resmi tetap: build-apk.yml / release-aab.yml (Capacitor 8, SDK 36).
+#
+# Dipicu manual saja (Actions → pilih workflow ini → Run workflow).
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-legacy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages (API 34 — sesuai Capacitor 6)
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Restore fixed debug keystore (untuk SHA-1 stabil / login Google)
+        env:
+          DEBUG_KS_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KS_B64" ]; then
+            mkdir -p ~/.android
+            echo "$DEBUG_KS_B64" | base64 -d > ~/.android/debug.keystore
+            keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey \
+              -storepass android -keypass android | grep "SHA1:" || true
+          else
+            echo "PERINGATAN: secret ANDROID_DEBUG_KEYSTORE_B64 tidak diset → SHA-1 berubah tiap build → login Google gagal (kode 10)."
+          fi
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      # Turunkan HANYA lapisan build (Capacitor), bukan kode aplikasi.
+      # apply-native.mjs mendeteksi Capacitor terpasang dan otomatis memilih
+      # Kotlin 1.9.24 — tidak ada pin manual yang bisa meleset.
+      - name: Downgrade Capacitor ke v6 (lapisan build saja)
+        run: |
+          npm install --no-audit --no-fund \
+            @capacitor/core@^6 @capacitor/cli@^6 @capacitor/android@^6 \
+            @capacitor/app@^6 @capacitor/clipboard@^6 @capacitor/preferences@^6
+          node -e "console.log('Capacitor terpasang:', require('@capacitor/core/package.json').version)"
+
+      - name: Build web (Vite)
+        run: npm run build
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Sync web + plugins
+        run: npx cap sync android
+
+      - name: Apply native overlay + Gradle patches
+        run: node scripts/apply-native.mjs
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: strongbox-debug-apk-legacy
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

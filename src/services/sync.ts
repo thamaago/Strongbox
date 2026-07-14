@@ -1,19 +1,24 @@
-// Sinkronisasi antar perangkat (akun Google sama) — model last-write-wins
-// pada level FILE vault terenkripsi, dengan penjaga konflik.
+// Sinkronisasi antar perangkat lewat folder SAF (BUKAN akun Google) — model
+// last-write-wins pada level FILE vault terenkripsi, dengan penjaga konflik.
 //
-// Kebenaran waktu: appProperties.ts di Drive (diisi saat unggah) vs dua penanda
-// lokal: sync.lastWrite (mutasi vault terakhir, dari SyncState.touch) dan
-// sync.lastTs/lastSha (kondisi terakhir yang diketahui SAMA dengan cloud).
+// Folder SAF yang dipakai adalah folder yang SAMA dengan backup otomatis
+// (Settings → "Folder Cadangan"). Bila folder itu berada di dalam app cloud
+// (Google Drive, Dropbox, OneDrive, dll.), app itu sendiri yang mengantar
+// berkas sinkron ke perangkat lain — tidak ada OAuth/API key di app ini.
+//
+// Kebenaran waktu: meta.json di dalam berkas sinkron (diisi saat push) vs dua
+// penanda lokal: sync.lastWrite (mutasi vault terakhir, dari SyncState.touch)
+// dan sync.lastTs/lastSha (kondisi terakhir yang diketahui SAMA dengan folder).
 //
 // Keputusan (dievaluasi saat vault TERKUNCI, sebelum unlock — titik teraman
 // karena tidak ada koneksi DB terbuka dan tidak ada editan berjalan):
 //   remoteBaru && !lokalKotor → PULL otomatis (aman, tanpa kehilangan apa pun)
 //   remoteBaru &&  lokalKotor → KONFLIK → pengguna memilih
-//   !remoteBaru && lokalKotor → PUSH (file terenkripsi bisa diunggah saat terkunci)
+//   !remoteBaru && lokalKotor → PUSH (file terenkripsi bisa ditulis saat terkunci)
 //   selain itu               → seimbang
 
 import { Preferences } from '@capacitor/preferences';
-import { DriveBackup } from './driveBackup';
+import { LocalBackup } from './localBackup';
 
 export type SyncDecision =
   | { kind: 'off' | 'inSync' | 'noRemote' }
@@ -36,8 +41,8 @@ export const SyncService = {
   /** Evaluasi kondisi. Aman dipanggil saat terkunci; tidak menyentuh vault. */
   async decide(): Promise<SyncDecision> {
     if (!(await this.isAuto())) return { kind: 'off' };
-    const meta = await DriveBackup.remoteMeta();
-    if (!meta.signedIn) return { kind: 'off' };
+    const meta = await LocalBackup.remoteMeta();
+    if (!meta.configured) return { kind: 'off' };
     const lastTs = Number((await get(K.lastTs)) ?? 0);
     const lastSha = (await get(K.lastSha)) ?? '';
     const lastWrite = Number((await get(K.lastWrite)) ?? 0);
@@ -52,10 +57,10 @@ export const SyncService = {
     return { kind: 'inSync' };
   },
 
-  /** Unduh vault cloud menggantikan lokal (panggil hanya saat TERKUNCI). */
+  /** Unduh vault dari folder sinkron menggantikan lokal (panggil hanya saat TERKUNCI). */
   async pull(): Promise<void> {
-    await DriveBackup.restore();
-    const meta = await DriveBackup.remoteMeta();
+    await LocalBackup.syncPull();
+    const meta = await LocalBackup.remoteMeta();
     await Preferences.set({ key: K.lastTs, value: String(meta.ts ?? Date.now()) });
     await Preferences.set({ key: K.lastSha, value: meta.sha256 ?? '' });
     await Preferences.set({ key: K.lastWrite, value: String(meta.ts ?? Date.now()) });
@@ -63,7 +68,10 @@ export const SyncService = {
 
   /** Unggah vault lokal (aman saat terkunci — hanya membaca file terenkripsi). */
   async push(): Promise<void> {
-    const r = await DriveBackup.backup();
+    // Pakai sha/ts yang DIKEMBALIKAN oleh penulisan itu sendiri. Membaca ulang
+    // lewat remoteMeta() akan memaksa provider SAF membuka berkas lagi — sia-sia,
+    // dan pada folder cloud bisa berarti round-trip jaringan tambahan.
+    const r = await LocalBackup.syncPush();
     await Preferences.set({ key: K.lastTs, value: String(r.time) });
     await Preferences.set({ key: K.lastSha, value: r.sha256 ?? '' });
   },
@@ -73,6 +81,6 @@ export const SyncService = {
     try {
       const d = await this.decide();
       if (d.kind === 'push') await this.push();
-    } catch { /* offline / belum sign-in — biarkan */ }
+    } catch { /* offline / folder belum dipilih — biarkan */ }
   },
 };

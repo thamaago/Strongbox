@@ -34,7 +34,7 @@ export default function App() {
     })();
     const off = VaultService.onUnlockChange((u) => {
       setView(u ? 'unlocked' : 'locked');
-      if (!u) void SyncService.onLocked(); // checkpoint: dorong perubahan lokal ke Drive
+      if (!u) void SyncService.onLocked(); // checkpoint: dorong perubahan lokal ke folder sinkron
     });
     const offWarn = VaultService.onLockWarning(setLockDeadline);
     return () => { mounted = false; off(); offWarn(); };

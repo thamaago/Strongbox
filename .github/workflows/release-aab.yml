@@ -59,7 +59,21 @@ jobs:
           CODE=$GITHUB_RUN_NUMBER
           sed -i "s/versionCode 1$/versionCode $CODE/" android/app/build.gradle
           sed -i "s/versionName \"1.0\"$/versionName \"$VER\"/" android/app/build.gradle
+          echo "── hasil ──"
           grep -n "versionCode\|versionName" android/app/build.gradle
+          # Assertion keras: sed berbasis teks bisa gagal SENYAP bila template
+          # Capacitor berubah format (mis. "versionCode = 1" gaya KTS, atau
+          # default versionCode/versionName lain). versionCode duplikat antar
+          # rilis DITOLAK Play Console — kegagalan ini WAJIB meledak di CI,
+          # bukan ketahuan saat upload.
+          grep -qE "versionCode[[:space:]]+$CODE\$" android/app/build.gradle || {
+            echo "::error::Inject versionCode GAGAL — pola 'versionCode 1' tidak ditemukan/tidak tergantikan. Cek format android/app/build.gradle (mungkin sudah berubah dari template Capacitor)."
+            exit 1
+          }
+          grep -qE "versionName[[:space:]]+\"$VER\"\$" android/app/build.gradle || {
+            echo "::error::Inject versionName GAGAL — pola versionName \"1.0\" tidak ditemukan/tidak tergantikan."
+            exit 1
+          }
 
       - name: Decode keystore
         env:

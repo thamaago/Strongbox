@@ -6,6 +6,78 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 ## [Unreleased]
 
 ### Fixed
+- **Sinkron — urutan entri ZIP (T-013)**: `meta.json` kini ditulis SEBELUM `app.db`.
+  Sebelumnya `remoteMeta()` (dipanggil tiap unlock) harus menstream seluruh vault
+  hanya untuk membaca metadata — pada folder cloud itu berarti unduh penuh tiap
+  buka app. `writeBackupZip` kini mengembalikan `{sha256,ts}` sehingga `push()`
+  tak perlu membaca ulang berkas yang baru saja ditulisnya.
+- **Sinkron — konflik hantu (T-016)**: `BackupWorker` push berkas sinkron tanpa
+  memperbarui `sync.lastTs`/`sync.lastSha`, sehingga unlock berikutnya melihat
+  berkas hasil push perangkat SENDIRI sebagai "versi lebih baru dari perangkat
+  lain" → dialog konflik palsu. Bug ini sudah ada sejak versi Drive.
+- **Sinkron — ZIP korup saat vault menyusut (T-018)**: mode tulis `"wt"` tidak
+  didukung semua DocumentsProvider cloud; kini ada fallback hapus-lalu-buat-ulang.
+- **Sinkron — status backup palsu (T-015)**: worker menandai `ok` walau tak ada
+  berkas ditulis (folder belum dipilih). Kini `fail` + retry.
+- **Folder dilepas → sinkron ikut mati (T-014)**: sebelumnya `sync.auto` tetap `'1'`
+  sementara toggle-nya hilang dari UI, sehingga tak bisa dimatikan; memilih folder
+  baru akan menulis vault ke sana tanpa diminta.
+- **Izin yatim dihapus (T-017)**: `ACCESS_NETWORK_STATE` dicabut — satu-satunya
+  konsumennya (`NetworkType.CONNECTED`) hilang bersama Drive. `INTERNET` tetap
+  (assetlinks.json + HIBP).
+
+### Removed
+- **Google Sign-In / OAuth / Drive API dihapus seluruhnya.** Berkas
+  `DriveBackupPlugin.kt`, `DriveSync.kt`, dan `src/services/driveBackup.ts`
+  dihapus; dependensi `play-services-auth:21.2.0` dicabut dari Gradle. Konsekuensi:
+  tidak ada lagi Cloud Console, OAuth client, SHA-1 registration, atau consent
+  screen "In production" — **seluruh bagian E checklist rilis (blocker OAuth) lenyap.**
+  Ini juga menghapus akar penyebab kegagalan login yang tercatat di `.claude/temuan.md`.
+
+### Changed
+- **Sinkron antar-perangkat kini lewat folder SAF, bukan akun Google.** Pengguna
+  memilih **satu folder** lewat dialog sistem; app menulis satu berkas terenkripsi
+  `strongbox-sync.strongbox` (ZIP: `app.db` SQLCipher + `meta.json` berisi sha256 &
+  blob pembungkus DEK). Bila folder itu berada di dalam app cloud yang sudah
+  terpasang (Drive/Dropbox/OneDrive/Nextcloud/Syncthing), app cloud itulah yang
+  mengantar berkas ke perangkat lain — Strongbox tidak pernah menyentuh jaringan
+  untuk ini. Model LWW + penjaga konflik + verifikasi integritas sha256 dipertahankan
+  persis seperti sebelumnya; hanya lapisan transport yang diganti.
+- `LocalBackupPlugin` kini juga memegang penjadwalan WorkManager (`setAutoBackup`,
+  `getBackupState`) dan sinkron (`remoteMeta`, `syncPush`, `syncPull`) — dipindah
+  dari `DriveBackupPlugin` yang dihapus. Jalur verifikasi integritas + pemulihan
+  kunci disatukan di `applyBackupZip()` (dipakai bersama impor manual & syncPull),
+  menghilangkan duplikasi.
+- `BackupWorker` tak lagi butuh akun: backup rotasi + push sinkron, keduanya operasi
+  file SAF murni. Syarat `NetworkType.CONNECTED` dicabut (tak relevan lagi).
+- Keamanan **tidak menurun**: yang keluar dari perangkat tetap hanya `app.db`
+  terenkripsi + blob pembungkus DEK (tak berguna tanpa master password). Yang
+  berkurang justru permukaan serangan — **tidak ada token OAuth untuk dicuri.**
+
+### Added
+- **Impor XML gaya Pocket/eWallet/Handy Safe** (`src/services/importXml.ts`):
+  format lama aplikasi ini sendiri sebelum rebrand (`<groups><group><entry>
+  <field hidden.../>`). Grup & field kustom asli dipertahankan (bukan
+  diratakan ke username/password saja seperti CSV) — cocok untuk pengguna
+  yang migrasi dari backup v2.0 lama. Deteksi format otomatis di picker impor
+  (`looksLikePocketXml`), tanpa bergantung pada ekstensi file (`.xml`/`.xhtml`
+  keduanya diterima, sniff dari isi). Diuji terhadap file backup nyata
+  90 entri/10 grup — 0 dilewati.
+- Subagen baru **`riwayat-versi`**: penjaga register `.claude/riwayat-versi.md`,
+  mencatat checkpoint setelah `auditor-akhir` LULUS dan memandu rollback bila
+  terjadi error pasca-perubahan. Wajib dipanggil di akhir alur `/tim`. Lihat
+  `CP-001` di `.claude/riwayat-versi.md`.
+- **Jaring pengaman build** (tindak lanjut T-007): workflow manual
+  `build-apk-legacy.yml` membangun APK dengan Capacitor 6 + Kotlin 1.9 + SDK 34
+  (konfigurasi yang terbukti compile) memakai **kode aplikasi terkini** — agar uji
+  perangkat tidak terblokir saat jalur utama merah. ⛔ Bukan untuk rilis Play.
+- **`apply-native.mjs` memilih versi Kotlin secara otomatis** dari Capacitor yang
+  benar-benar terpasang (6→1.9.24, 7→2.0.21, 8→2.2.20), menghapus seluruh kelas bug
+  "pin versi meleset"; major tak dikenal → gagal dengan pesan eksplisit. Blok Kotlin
+  di `strongbox.gradle` kini lintas-versi (`compilerOptions` via tasks, jalan di
+  KGP 1.9 maupun 2.2).
+
+### Fixed
 - **Build CI gagal pasca-upgrade Capacitor 8** (BUILD FAILED di langkah Gradle):
   dua akar — pin Kotlin 1.9.24 di `apply-native.mjs` (KGP 1.9 tak bisa membaca
   metadata biner Kotlin 2.x milik capacitor-android/androidx; wajib **2.2.20**
@@ -52,6 +124,18 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - **Sinkron**: race unlock-vs-pull — tombol unlock/biometrik kini diblokir selama
   pull/konflik menimpa `app.db` (mencegah SQLCipher membuka file yang sedang
   ditulis). Ditemukan lewat `/audit`, diabadikan sebagai instinct `sync-unlock-gate`.
+- **Drift command↔skill**: `/verifikasi.md` masih memakai `node --check` lama
+  (berpotensi gagal-palsu) padahal skill `verification-loop` sudah memakai
+  `import()` nyata sejak instinct `verify-import-not-check` dibuat — kini
+  disamakan. Ditemukan lewat audit menyeluruh sesi ini (`CP-001`).
+- **Kepatuhan Play — assertion target SDK**: `apply-native.mjs` kini
+  memverifikasi keras bahwa `android/variables.gradle` hasil generate benar-benar
+  compileSdk/targetSdk ≥ 36 (bukan asumsi dari komentar basi peninggalan
+  Capacitor 6/SDK 34). Komentar lama yang menyesatkan dihapus.
+- **Kepatuhan Play — versionCode/versionName**: `release-aab.yml` kini
+  memverifikasi hasil `sed` inject versi benar-benar berubah sebelum lanjut
+  build; sebelumnya kegagalan pola bisa senyap dan menghasilkan AAB dengan
+  `versionCode` duplikat (Play Console MENOLAK upload duplikat).
 - **Autofill (audit modul lama, 3 bug nyata)**: (1) dialog simpan kredensial tak
   pernah muncul di Android 10+ karena `startActivity` dari service diblokir
   background-activity-launch — kini memakai jalur resmi

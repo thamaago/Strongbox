@@ -1,8 +1,7 @@
 import { Preferences } from '@capacitor/preferences';
 import { App as CapacitorApp } from '@capacitor/app';
 import { VaultCrypto } from './vaultCrypto';
-import { DriveBackup, DriveStatus, BackupState } from './driveBackup';
-import { LocalBackup } from './localBackup';
+import { LocalBackup, BackupState } from './localBackup';
 import { Db } from './db';
 
 /**
@@ -261,27 +260,20 @@ class VaultServiceImpl {
     this.emit(false);
   }
 
-  // ───────────────── sinkronisasi Drive ─────────────────
+  // ───────────────── sinkronisasi antar-perangkat (folder SAF, tanpa akun) ─────────────────
 
-  async driveStatus(): Promise<DriveStatus> { return DriveBackup.status(); }
-  async driveSignIn(): Promise<DriveStatus> {
-    const r = await DriveBackup.signIn();
-    return { signedIn: r.signedIn, email: r.email };
-  }
-  async driveSignOut(): Promise<void> { await DriveBackup.signOut(); }
-
-  /** Cadangkan: pastikan file DB konsisten, lalu unggah blob terenkripsi. */
-  async backupNow(): Promise<{ time: number; size: number }> {
+  /** Cadangkan: pastikan file DB konsisten, lalu timpa berkas sinkron di folder SAF. */
+  async backupNow(): Promise<{ time: number }> {
     if (!(await this.isUnlocked())) throw new Error('vault_locked');
     await Db.flush();
-    const r = await DriveBackup.backup();
+    const r = await LocalBackup.syncPush();
     await Preferences.set({ key: KEYS.lastBackup, value: String(r.time) });
     await Preferences.set({ key: KEYS.lastBackupStatus, value: 'ok' });
-    return { time: r.time, size: r.size };
+    return { time: r.time };
   }
 
   /** Status backup gabungan (WorkManager + run terakhir) untuk UI. */
-  async getBackupState(): Promise<BackupState> { return DriveBackup.getBackupState(); }
+  async getBackupState(): Promise<BackupState> { return LocalBackup.getBackupState(); }
 
   async lastBackup(): Promise<number | null> {
     const v = (await Preferences.get({ key: KEYS.lastBackup })).value;
@@ -289,16 +281,16 @@ class VaultServiceImpl {
   }
 
   /**
-   * Pulihkan dari Drive: kunci vault (tutup DB) → unduh+verifikasi+timpa →
+   * Pulihkan dari folder sinkron: kunci vault (tutup DB) → unduh+verifikasi+timpa →
    * blob pembungkus dipulihkan oleh plugin. UI lalu meminta unlock master password
    * (DEK diturunkan ulang dari wrapPw tersinkron). Mendukung perangkat baru.
    */
-  async restoreFromDrive(): Promise<{ time: number; size: number }> {
+  async restoreFromSync(): Promise<{ time: number; size: number }> {
     // Jalankan dulu (unduh+verifikasi+timpa). Baru kunci HANYA bila sukses, agar
-    // kegagalan (needs_signin/no_remote_backup/integrity) tidak men-logout pengguna.
+    // kegagalan (no_folder/no_remote_backup/integrity) tidak men-logout pengguna.
     // Aman menimpa saat DB masih terbuka: jurnal mode delete + mmap=0, plugin menulis
     // ke temp lalu rename (koneksi lama memegang inode lama; unlock berikutnya buka file baru).
-    const r = await DriveBackup.restore();
+    const r = await LocalBackup.syncPull();
     await this.clearRecoveryPrefs();   // DEK berubah → kunci pemulihan lama tak valid
     await this.lock();
     this.emit(false);
@@ -312,7 +304,7 @@ class VaultServiceImpl {
     return { enabled, hours };
   }
   async setAutoBackup(enabled: boolean, hours = 24): Promise<void> {
-    await DriveBackup.setAutoBackup({ enabled, intervalHours: hours });
+    await LocalBackup.setAutoBackup({ enabled, intervalHours: hours });
     await Preferences.set({ key: KEYS.autoBackup, value: enabled ? '1' : '0' });
     await Preferences.set({ key: KEYS.autoBackupHours, value: String(hours) });
   }

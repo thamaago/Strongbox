@@ -4,7 +4,6 @@
     <!-- Internet hanya untuk sinkronisasi Drive opsional. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- TIDAK ada READ/WRITE_EXTERNAL_STORAGE: vault & cadangan tetap di sandbox. -->
     <!-- TIDAK ada BIND_GET_INSTALL_REFERRER_SERVICE / izin iklan. -->
 

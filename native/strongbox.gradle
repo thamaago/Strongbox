@@ -2,10 +2,15 @@
 // Menyimpan semua dependensi native kustom + opsi Kotlin di satu tempat agar
 // penambalan build.gradle yang di-generate Capacitor tetap minimal & stabil.
 
-// Kotlin 2.2 (Capacitor 8): configure compiler options
+// Konfigurasi Kotlin LINTAS-VERSI (berlaku di KGP 1.9 maupun 2.2):
+//  - lewat `tasks.withType(...)`, bukan ekstensi `kotlin{}` — resolusi ekstensi
+//    tidak andal di dalam script yang di-`apply from:` (penyebab getMissingProperty).
+//  - `compilerOptions` (ada sejak KGP 1.8) — bukan `kotlinOptions{}` yang dihapus
+//    di Kotlin 2.2. Satu berkas ini melayani build Capacitor 6 (Kotlin 1.9) DAN
+//    Capacitor 8 (Kotlin 2.2); versi KGP dipilih otomatis oleh apply-native.mjs.
 tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
     compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 // Java 17 didukung AGP 8.13
     }
 }
 
@@ -24,11 +29,8 @@ dependencies {
     // KDF memory-hard
     implementation "com.lambdapioneer.argon2kt:argon2kt:1.6.0" // 1.6.0+ = 16 KB page support
 
-    // PublicSuffix (eTLD+1) + Digital Asset Links + Drive REST
+    // PublicSuffix (eTLD+1) untuk anti-phishing autofill + Digital Asset Links
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
-
-    // Google Sign-In + token Drive
-    implementation "com.google.android.gms:play-services-auth:21.2.0"
 
     // Backup terjadwal latar belakang
     implementation "androidx.work:work-runtime-ktx:2.9.1"

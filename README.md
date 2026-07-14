@@ -20,10 +20,8 @@ strongbox/
 │  ├─ UnlockAndFillActivity.kt     ← unlock→isi dataset utk sumber terverifikasi
 │  ├─ SaveCredentialActivity.kt    ← simpan kredensial dari form (onSaveRequest)
 │  ├─ DigitalAssetLinksVerifier.kt ← verifikasi app↔domain (assetlinks.json + cache)
-│  ├─ DriveSync.kt                 ← inti upload/restore Drive (dipakai plugin & worker)
-│  ├─ DriveBackupPlugin.kt         ← antarmuka Drive + jadwal auto-backup
-│  ├─ BackupWorker.kt              ← backup periodik latar belakang (WorkManager)
-│  ├─ LocalBackupPlugin.kt         ← ekspor/impor .strongbox terenkripsi (SAF)
+│  ├─ BackupWorker.kt              ← backup + sinkron periodik latar belakang (WorkManager)
+│  ├─ LocalBackupPlugin.kt         ← ekspor/impor .strongbox (SAF) + sinkron folder + jadwal
 │  ├─ UnlockAndFillActivity.kt     ← unlock→isi dataset utk sumber terverifikasi
 │  └─ res/xml/                     ← autofill_service.xml, data_extraction_rules.xml
 └─ src/
@@ -66,7 +64,7 @@ strongbox/
 | i18n Indonesia/Inggris (semua layar + pemilih bahasa) | ✅ |
 | Manajemen grup (filter chips · pemilih di editor · kelola: buat/rename/hapus aman) | ✅ |
 | Argon2id (primary, deskriptor KDF tersimpan; PBKDF2 fallback) | ✅ |
-| Sinkronisasi Drive (file SQLCipher → scope drive.file, integritas SHA-256, lintas-perangkat) | ✅ ⚙️ butuh OAuth client config |
+| Sinkron antar-perangkat lewat folder SAF (file SQLCipher, integritas SHA-256) — **tanpa akun/OAuth** | ✅ nol konfigurasi |
 | Autofill simpan (onSaveRequest → SaveCredentialActivity, biometrik) | ✅ |
 | Backup otomatis terjadwal (WorkManager, latar belakang tanpa unlock) | ✅ |
 | Status backup di UI (state WorkManager + waktu/hasil run terakhir) | ✅ |
@@ -110,8 +108,7 @@ implementation "androidx.sqlite:sqlite:2.4.0"
 implementation "androidx.biometric:biometric:1.1.0"
 implementation "com.lambdapioneer.argon2kt:argon2kt:1.5.0"  // Argon2id (KDF primary)
 implementation "com.squareup.okhttp3:okhttp:4.12.0"        // PublicSuffix eTLD+1 + Digital Asset Links
-implementation "com.google.android.gms:play-services-auth:21.2.0"  // Google Sign-In + Drive token
-implementation "androidx.work:work-runtime-ktx:2.9.1"      // backup otomatis terjadwal
+implementation "androidx.work:work-runtime-ktx:2.9.1"      // backup + sinkron otomatis terjadwal
 ```
 `MainActivity` extends `BridgeActivity` dan harus berupa `FragmentActivity`
 (BridgeActivity sudah memenuhi) agar BiometricPrompt bekerja.
@@ -132,12 +129,20 @@ bersifat per-`applicationId`, migrasi HANYA berfungsi bila build ini dirilis seb
 (applicationId aplikasi v2.0 lama Anda), meski package kode Kotlin berbeda. Pada instalasi
 baru (tanpa penanda v2.0), `detectV2()` mengembalikan false → langsung mode setup.
 
-### Sinkronisasi Drive — konfigurasi OAuth (wajib agar sign-in jalan)
-1. Google Cloud Console → buat project, aktifkan **Drive API**.
-2. Buat **OAuth Client ID (Android)**: isi package `com.strongbox.vault` + **SHA-1** signing key (debug & rilis).
-3. Layar persetujuan OAuth: tambahkan scope `.../auth/drive.file`.
-4. Tanpa langkah ini, `signIn()` gagal. Hanya file `app.db` terenkripsi + blob
-   pembungkus DEK (tak berguna tanpa master password) yang diunggah.
+### Sinkron antar-perangkat — nol konfigurasi (OAuth DIHAPUS di v1.1.0)
+Tidak ada Cloud Console, OAuth client, SHA-1, atau consent screen. Sama sekali.
+
+Pengguna memilih **satu folder** lewat dialog sistem (Storage Access Framework).
+App menulis satu berkas terenkripsi `strongbox-sync.strongbox` ke folder itu
+(ZIP berisi `app.db` SQLCipher + `meta.json` dengan sha256 & blob pembungkus DEK).
+
+- Folder di dalam app cloud terpasang (Drive/Dropbox/OneDrive/Nextcloud/Syncthing)
+  → app cloud tsb yang mengantar berkas ke perangkat lain. Sinkron lintas-perangkat
+  berjalan tanpa app ini pernah menyentuh jaringan atau akun.
+- Folder lokal biasa → tetap berfungsi sebagai backup otomatis berotasi.
+
+Keamanan tak berubah: yang keluar hanya `app.db` terenkripsi + blob pembungkus DEK,
+tak berguna tanpa master password. Bedanya, kini **tak ada token OAuth** untuk dicuri.
 
 ## Kompatibilitas perangkat & memori (Android lawas)
 
@@ -156,8 +161,8 @@ targetSdkVersion  = 34
   (<1.5 GB / `isLowRamDevice` / lawas). Memori KDF hanya transien per-unlock.
 - **SQLCipher hemat memori**: `cache_size=-1500` (~1.5 MB), `mmap_size=0` (tanpa memetakan
   file ke RAM), `temp_store=FILE`. DB ditutup saat auto-lock/background.
-- **Backup streaming**: upload/restore Drive & ekspor/impor lokal mengalirkan berkas
-  per-8 KB sambil menghitung SHA-256 — seluruh `app.db` TIDAK pernah ditahan di ByteArray.
+- **Backup streaming**: sinkron/ekspor/impor mengalirkan berkas per-8 KB sambil
+  menghitung SHA-256 — seluruh `app.db` TIDAK pernah ditahan di ByteArray.
 - **UI ringan**: daftar hanya memuat id/judul/domain; nilai field & rahasia dimuat saat
   entri dibuka, lalu dilepas.
 - **Degradasi anggun**: kode menangani API <23 (password-only, tanpa Keystore-wrap),

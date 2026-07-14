@@ -3,7 +3,6 @@ import { VaultRepository, Entry, Group } from '../services/VaultRepository';
 import { ClipboardSvc } from '../services/clipboard';
 import { analyzeVault, getBreachStatus } from '../services/auditStats';
 import { Preferences } from '@capacitor/preferences';
-import { VaultService } from '../services/VaultService';
 import { LocalBackup } from '../services/localBackup';
 import { EntryEditor } from './EntryEditor';
 import { GeneratorScreen } from './GeneratorScreen';
@@ -52,11 +51,8 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
     try {
       const dismissed = (await Preferences.get({ key: 'nudge.backup.done' })).value === '1';
       if (dismissed) { setBackupNudge(false); return; }
-      const [drive, localSt] = await Promise.all([
-        VaultService.driveStatus().catch(() => ({ signedIn: false, email: '' })),
-        LocalBackup.autoStatus().catch(() => ({ configured: false, lastAuto: 0 })),
-      ]);
-      setBackupNudge(!drive.signedIn && !localSt.configured);
+      const localSt = await LocalBackup.autoStatus().catch(() => ({ configured: false, lastAuto: 0 }));
+      setBackupNudge(!localSt.configured);
     } catch { setBackupNudge(false); }
   };
 

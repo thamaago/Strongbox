@@ -52,16 +52,22 @@ Urutan yang disarankan. Item bertanda ⛔ adalah **blocker** — Play akan menol
 - [ ] Kontak developer: email (wajib), situs (opsional)
 - [x] Nama **"Strongbox Vault"** — diverifikasi via pencarian web (Jul 2026): TIDAK ditemukan app Play dengan nama persis ini. Yang ada hanya: "Strongbox" (app klub olahraga TPC Matchpoint — kategori beda), "Mobile StrongBOX - Data Vault" (app lawas 2013, nama berbeda), dan Strongbox si klien KeePass yang **hanya ada di App Store iOS/macOS, tidak di Play**. Kata "Vault" sekaligus membedakan dari produk iOS tsb. Catatan: Play tidak memberi eksklusivitas nama; kepastian final saat submit listing.
 
-## E. OAuth produksi — agar SEMUA pengguna Play bisa login tanpa setup apa pun
-Pengguna akhir tidak perlu melakukan apa pun: pasang → ketuk "Masuk dengan Google" → pilih akun → selesai. Yang membuat itu bekerja adalah 4 konfigurasi sekali-jadi berikut:
-- [ ] **Tiga OAuth Client Android** di Cloud Console, semuanya package `com.strongbox.vault`, masing-masing satu SHA-1:
-      1. SHA-1 **debug keystore tetap** (untuk pengembangan — sudah dibahas di README),
-      2. SHA-1 **keystore upload** rilis Anda,
-      3. SHA-1 **Play App Signing** (WAJIB — Play menandatangani ulang AAB dengan kuncinya sendiri; APK yang diterima pengguna ditandatangani kunci INI. Ambil dari Play Console → Setup → App signing, tersedia setelah AAB pertama diunggah).
-- [ ] ⛔ **Publish OAuth consent screen ke "In production"** — selama masih mode *Testing*, HANYA test user terdaftar yang bisa login; semua pengguna Play lain akan ditolak. Karena scope kita hanya `drive.file` (non-sensitif), publish TIDAK memerlukan review keamanan/CASA. Tips: jangan unggah logo dulu (logo memicu brand verification manual); tambahkan setelah rilis stabil.
-- [ ] Isi homepage + privacy policy URL di consent screen (pakai URL kebijakan privasi dari bagian C).
-- [ ] Uji end-to-end dari **internal/closed testing track** (APK dari Play, bukan sideload) dengan akun Google yang BUKAN test user — memastikan pengalaman pengguna sungguhan.
-- [ ] Alternatif aman bila ingin rilis cepat: fitur backup lokal otomatis bekerja penuh tanpa OAuth; Drive/sinkron bisa menyusul di update.
+## E. Sinkron antar-perangkat — TANPA OAuth (dihapus di v1.1.0)
+Google Sign-In / OAuth **sudah dihapus dari app**. Tidak ada lagi Cloud Console,
+consent screen, SHA-1 OAuth client, atau ketergantungan `play-services-auth`.
+Konsekuensi untuk rilis: **tidak ada satu pun item OAuth yang memblokir submit.**
+
+Cara kerja penggantinya (nol konfigurasi bagi Anda maupun pengguna):
+- [x] Pengguna memilih **satu folder** lewat dialog sistem (SAF). Selesai.
+- [x] Bila folder itu berada di dalam app cloud yang sudah terpasang di perangkat
+      (Google Drive, Dropbox, OneDrive, Nextcloud, Syncthing, …), app cloud itulah
+      yang mengantar berkas ke perangkat lain — Strongbox hanya menulis satu berkas
+      terenkripsi (`strongbox-sync.strongbox`) ke folder tsb.
+- [x] Bila folder itu murni lokal (mis. `Documents/`), fitur tetap berfungsi penuh
+      sebagai backup otomatis berotasi — hanya tanpa sinkron lintas-perangkat.
+- [ ] Uji manual sebelum rilis: pilih folder di dalam app Drive/Dropbox pada dua
+      perangkat berbeda → ubah entri di perangkat A → kunci vault → buka di
+      perangkat B setelah app cloud selesai menyinkronkan → perubahan harus muncul.
 
 ## F. Peluncuran
 - [ ] **Internal testing** (opsional, tak dihitung ke syarat 12 penguji): unggah AAB, uji instal cepat.

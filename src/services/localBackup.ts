@@ -1,5 +1,8 @@
 import { registerPlugin } from '@capacitor/core';
 
+export interface RemoteMeta { configured: boolean; exists: boolean; ts?: number; sha256?: string }
+export interface BackupState { scheduled: boolean; running: boolean; lastTime: number; lastStatus: '' | 'ok' | 'fail' }
+
 export interface LocalBackupPlugin {
   /** Ekspor cadangan terenkripsi (.strongbox) via dialog simpan berkas. */
   export(opts?: { filename?: string }): Promise<{ ok: true; size: number; time: number }>;
@@ -13,6 +16,22 @@ export interface LocalBackupPlugin {
   disableAutoFolder(): Promise<{ configured: boolean }>;
   /** Tulis cadangan otomatis sekarang juga (rotasi 7 berkas). */
   autoNow(): Promise<{ configured: boolean; lastAuto: number }>;
+
+  /**
+   * Sinkron antar-perangkat TANPA akun/OAuth: memakai folder SAF yang sama
+   * dengan backup otomatis. Bila folder itu ada di app cloud (Drive/Dropbox/
+   * OneDrive/dll.), app itu sendiri yang mengantar berkas ke perangkat lain.
+   */
+  remoteMeta(): Promise<RemoteMeta>;
+  /** Timpa berkas sinkron tunggal di folder terkonfigurasi. */
+  syncPush(): Promise<{ ok: true; time: number; sha256: string }>;
+  /** Unduh + verifikasi integritas berkas sinkron, lalu timpa DB lokal. */
+  syncPull(): Promise<{ ok: true; size: number; time: number }>;
+
+  /** Jadwalkan/batalkan backup+sinkron periodik (WorkManager). */
+  setAutoBackup(opts: { enabled: boolean; intervalHours?: number }): Promise<{ enabled: boolean; intervalHours?: number }>;
+  /** Status WorkManager + waktu/hasil run terakhir (untuk UI). */
+  getBackupState(): Promise<BackupState>;
 }
 
 export const LocalBackup = registerPlugin<LocalBackupPlugin>('LocalBackup');

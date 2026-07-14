@@ -20,7 +20,6 @@ class MainActivity : BridgeActivity() {
         // Daftarkan plugin native sebelum bridge dibuat.
         registerPlugin(VaultCryptoPlugin::class.java)
         registerPlugin(SqlCipherPlugin::class.java)
-        registerPlugin(DriveBackupPlugin::class.java)
         registerPlugin(LocalBackupPlugin::class.java)
         super.onCreate(savedInstanceState)
     }
