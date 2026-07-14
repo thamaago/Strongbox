@@ -3,14 +3,20 @@
 // penambalan build.gradle yang di-generate Capacitor tetap minimal & stabil.
 
 // Konfigurasi Kotlin LINTAS-VERSI (berlaku di KGP 1.9 maupun 2.2):
-//  - lewat `tasks.withType(...)`, bukan ekstensi `kotlin{}` — resolusi ekstensi
-//    tidak andal di dalam script yang di-`apply from:` (penyebab getMissingProperty).
+//  - TANPA rujukan kelas statis sama sekali. Script yang di-`apply from:` TIDAK
+//    ikut classpath buildscript induk, jadi `org.jetbrains.kotlin...KotlinCompile`
+//    literal gagal resolusi → Groovy mengiranya property → MissingPropertyException
+//    "Could not get unknown property 'org'" (persis error CI 2026-07-13).
+//  - Task dicocokkan lewat NAMA KELAS (string), kelas JvmTarget dimuat lewat
+//    classloader milik task itu sendiri saat runtime — classloader tsb pasti
+//    memuat KGP karena task-nya sendiri berasal dari KGP.
 //  - `compilerOptions` (ada sejak KGP 1.8) — bukan `kotlinOptions{}` yang dihapus
-//    di Kotlin 2.2. Satu berkas ini melayani build Capacitor 6 (Kotlin 1.9) DAN
-//    Capacitor 8 (Kotlin 2.2); versi KGP dipilih otomatis oleh apply-native.mjs.
-tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-    compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 // Java 17 didukung AGP 8.13
+//    di Kotlin 2.2.
+tasks.configureEach { t ->
+    if (t.class.name.contains('org.jetbrains.kotlin.gradle.tasks.KotlinCompile')) {
+        def jvmTargetCls = t.class.classLoader.loadClass('org.jetbrains.kotlin.gradle.dsl.JvmTarget')
+        def jvm17 = jvmTargetCls.getMethod('fromTarget', String).invoke(null, '17') // Java 17 didukung AGP 8.13
+        t.compilerOptions.jvmTarget.set(jvm17)
     }
 }
 

@@ -6,6 +6,12 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 ## [Unreleased]
 
 ### Fixed
+- **Build CI gagal — `MissingPropertyException: unknown property 'org'` (T-019)**:
+  `strongbox.gradle` merujuk kelas `org.jetbrains.kotlin...KotlinCompile` secara
+  literal, padahal script yang di-`apply from:` tidak ikut classpath buildscript
+  induk → Groovy mengira `org` adalah property project. Diperbaiki tanpa rujukan
+  statis apa pun: task dicocokkan lewat nama kelas (string), enum `JvmTarget`
+  dimuat lewat classloader milik task saat runtime.
 - **Sinkron — urutan entri ZIP (T-013)**: `meta.json` kini ditulis SEBELUM `app.db`.
   Sebelumnya `remoteMeta()` (dipanggil tiap unlock) harus menstream seluruh vault
   hanya untuk membaca metadata — pada folder cloud itu berarti unduh penuh tiap
