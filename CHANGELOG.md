@@ -6,6 +6,9 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 ## [Unreleased]
 
 ### Fixed
+- **Pemilih bahasa bisa tertutup diam-diam (T-021)**: emisi `onUnlockChange(false)`
+  saat layar pilih bahasa pertama-buka tampil akan menimpanya dengan UnlockScreen
+  sebelum pengguna memilih; kini dijaga lewat functional state update.
 - **Build CI gagal — `invalid source release: 21` (T-020)**: template Capacitor 8
   memakai `sourceCompatibility 21`, tetapi ketiga workflow CI masih memasang
   JDK 17. JDK dinaikkan ke 21 di `build-apk.yml`, `build-apk-legacy.yml`,
@@ -67,6 +70,27 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   berkurang justru permukaan serangan — **tidak ada token OAuth untuk dicuri.**
 
 ### Added
+- **Setup satu-ketukan untuk orang awam.** Plugin native baru (`SetupPlugin.kt`)
+  memakai dialog sistem resmi `ACTION_REQUEST_SET_AUTOFILL_SERVICE`: menjadikan
+  Strongbox layanan isi-otomatis kini cukup SATU ketukan + konfirmasi, tanpa
+  menjelajah Setelan Android yang jalurnya beda-beda antar merek. Kartu nudge
+  backup di Dashboard diperluas jadi **Panduan cepat 2 langkah** (isi-otomatis
+  → folder cadangan) dengan status ✓ per langkah; baris permanen juga
+  ditambahkan di Pengaturan → Keamanan masuk. Status dibaca ulang dari
+  `AutofillManager` (bukan resultCode yang tak andal di sebagian OEM).
+  6 kunci i18n baru × 6 bahasa (total 312 × 6, paritas terverifikasi).
+- **6 bahasa + pemilih bahasa saat pertama buka.** Berdasarkan riset pasar
+  password manager (AS 36% dewasa; Eropa ~27% pangsa dgn Jerman/Prancis/
+  Spanyol terbesar didorong GDPR; Brasil pasar Android raksasa), ditambahkan
+  Deutsch, Français, Español, Português di samping Indonesia & English —
+  305 kunci × 6 bahasa, paritas & placeholder terverifikasi otomatis. Saat
+  app pertama dibuka, layar pemilih bahasa tampil sebelum setup vault
+  (deteksi bahasa perangkat sebagai praseleksi); bisa diubah kapan saja di
+  Pengaturan. Daftar bahasa kini terpusat di `LANGS` (strings.ts).
+- **Listing Play Store 6 bahasa** (`store/listing.md`): judul (≤30), deskripsi
+  singkat (≤80), dan deskripsi lengkap (≤4000) untuk id/en/de/fr/es/pt —
+  seluruh batas karakter divalidasi skrip, patuh kebijakan metadata Play
+  (tanpa klaim peringkat, tanpa umpan merek pesaing).
 - **Impor XML gaya Pocket/eWallet/Handy Safe** (`src/services/importXml.ts`):
   format lama aplikasi ini sendiri sebelum rebrand (`<groups><group><entry>
   <field hidden.../>`). Grup & field kustom asli dipertahankan (bukan

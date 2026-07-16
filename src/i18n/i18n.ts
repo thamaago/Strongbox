@@ -1,27 +1,35 @@
 import { useSyncExternalStore } from 'react';
 import { Preferences } from '@capacitor/preferences';
-import { strings, Lang } from './strings';
+import { strings, Lang, LANGS } from './strings';
 
 const KEY = 'app.lang';
 let lang: Lang = 'id';
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
-/** Muat bahasa tersimpan; default ke bahasa perangkat bila id/en, jika tidak 'id'. */
+let savedExists = false;
+
+/** Muat bahasa tersimpan; bila belum ada, tebak dari bahasa perangkat
+ *  (fallback 'en') TANPA menyimpannya — layar pilih bahasa pertama-buka yang
+ *  memutuskan & menyimpan. @see needsLangPick */
 export async function initLang(): Promise<void> {
   const saved = (await Preferences.get({ key: KEY })).value as Lang | null;
-  if (saved === 'id' || saved === 'en') { lang = saved; }
+  if (saved && (LANGS as string[]).includes(saved)) { lang = saved; savedExists = true; }
   else {
-    const dev = (navigator.language || 'id').slice(0, 2);
-    lang = dev === 'en' ? 'en' : 'id';
+    const dev = (navigator.language || 'en').slice(0, 2) as Lang;
+    lang = (LANGS as string[]).includes(dev) ? dev : 'en';
   }
   emit();
 }
+
+/** true bila pengguna BELUM pernah memilih bahasa (pertama buka app). */
+export function needsLangPick(): boolean { return !savedExists; }
 
 export function getLang(): Lang { return lang; }
 
 export async function setLang(l: Lang): Promise<void> {
   lang = l;
+  savedExists = true;
   await Preferences.set({ key: KEY, value: l });
   emit();
 }

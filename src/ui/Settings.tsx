@@ -4,7 +4,8 @@ import { VaultService } from '../services/VaultService';
 import { ClipboardSvc } from '../services/clipboard';
 import type { BackupState } from '../services/localBackup';
 import { useT } from '../i18n/i18n';
-import type { Lang } from '../i18n/strings';
+import { LANGS } from '../i18n/strings';
+import { Setup } from '../services/setup';
 import { Icon, Switch, IconName } from './kit';
 import { useBack } from './useBack';
 import { parseImportCsv } from '../services/importCsv';
@@ -26,6 +27,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
   const [clip, setClip] = useState(ClipboardSvc.getClearMs());
   const [busy, setBusy] = useState(false);
   const [lastBackup, setLastBackup] = useState<number | null>(null);
+  const [autofill, setAutofill] = useState<{ supported: boolean; enabled: boolean }>({ supported: false, enabled: false });
   const [backupBusy, setBackupBusy] = useState<'' | 'backup' | 'restore' | 'export' | 'import'>('');
   const [auto, setAuto] = useState<{ enabled: boolean; hours: number }>({ enabled: false, hours: 24 });
   const [bstate, setBstate] = useState<BackupState | null>(null);
@@ -44,7 +46,6 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
     { key: 'opt.off', ms: 0 }, { key: 'opt.sec15', ms: 15_000 },
     { key: 'opt.sec30', ms: 30_000 }, { key: 'opt.sec60', ms: 60_000 },
   ];
-  const LANGS: Lang[] = ['id', 'en'];
 
   useEffect(() => {
     (async () => {
@@ -52,6 +53,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
       const v = (await Preferences.get({ key: PREF_AUTOLOCK_MS })).value;
       if (v) setAutoLock(Number(v));
       setLastBackup(await VaultService.lastBackup());
+      setAutofill(await Setup.autofillStatus().catch(() => ({ supported: false, enabled: false })));
       setAuto(await VaultService.getAutoBackup());
       setBstate(await VaultService.getBackupState());
       setHasRec(await VaultService.hasRecoveryKey());
@@ -243,6 +245,29 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
             <div className="grow"><span>{t('settings.bio')}</span></div>
             <Switch on={hasBio} disabled={busy} onChange={(v) => toggleBio(v)} />
           </div>
+          {autofill.supported && (
+            <>
+              <hr className="divider" />
+              {/* Aktivasi isi-otomatis SATU KETUKAN via dialog sistem — pengganti
+                  instruksi "buka Setelan → Kata sandi & akun → …" yang jalurnya
+                  berbeda-beda antar merek perangkat dan menyulitkan orang awam. */}
+              <div className="entry" onClick={autofill.enabled ? undefined : () => {
+                void Setup.requestAutofill()
+                  .then((r) => { setAutofill((a) => ({ ...a, enabled: r.enabled })); if (r.enabled) onMsg(t('setup.autofill.on')); })
+                  .catch(() => {});
+              }}>
+                <div className="grow">
+                  <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('setup.autofill.row')}</div>
+                  <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
+                    {autofill.enabled ? t('setup.autofill.onSub') : t('setup.autofill.offSub')}
+                  </div>
+                </div>
+                {autofill.enabled
+                  ? <span style={{ color: 'var(--brass)', display: 'inline-flex' }}><Icon name="check" size={18} /></span>
+                  : <span className="chev"><Icon name="next" size={18} /></span>}
+              </div>
+            </>
+          )}
           <hr className="divider" />
           <div className="entry" onClick={onChangePw}>
             <Tile icon="lock" />

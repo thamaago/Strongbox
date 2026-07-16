@@ -21,6 +21,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(VaultCryptoPlugin::class.java)
         registerPlugin(SqlCipherPlugin::class.java)
         registerPlugin(LocalBackupPlugin::class.java)
+        registerPlugin(SetupPlugin::class.java)
         super.onCreate(savedInstanceState)
     }
 }

@@ -4,6 +4,7 @@ import { ClipboardSvc } from '../services/clipboard';
 import { analyzeVault, getBreachStatus } from '../services/auditStats';
 import { Preferences } from '@capacitor/preferences';
 import { LocalBackup } from '../services/localBackup';
+import { Setup } from '../services/setup';
 import { EntryEditor } from './EntryEditor';
 import { GeneratorScreen } from './GeneratorScreen';
 import { Settings } from './Settings';
@@ -33,6 +34,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
   const [toast, setToast] = useState<string | null>(null);
   const [issueCount, setIssueCount] = useState(0);
   const [backupNudge, setBackupNudge] = useState(false);
+  const [autofillOn, setAutofillOn] = useState<boolean | null>(null); // null = tak didukung/tak diketahui
   // mode seleksi (operasi massal)
   const [sel, setSel] = useState<Set<string> | null>(null);
   const [pickGroup, setPickGroup] = useState(false);
@@ -47,12 +49,16 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
       const breach = await getBreachStatus();
       setIssueCount(stats.issueEntryCount + (breach?.found ?? 0));
     } catch { /* vault mungkin terkunci di tengah jalan */ }
-    // ajakan backup sekali: ada isi vault tapi belum ada backup apa pun
+    // Panduan cepat: tampil selama salah satu dari (isi-otomatis, folder backup)
+    // belum beres — dua hal yang paling menyulitkan orang awam. Bisa ditutup.
     try {
       const dismissed = (await Preferences.get({ key: 'nudge.backup.done' })).value === '1';
+      const af = await Setup.autofillStatus().catch(() => ({ supported: false, enabled: false }));
+      setAutofillOn(af.supported ? af.enabled : null);
       if (dismissed) { setBackupNudge(false); return; }
       const localSt = await LocalBackup.autoStatus().catch(() => ({ configured: false, lastAuto: 0 }));
-      setBackupNudge(!localSt.configured);
+      // tampil bila folder BELUM dipilih ATAU isi-otomatis didukung tapi belum aktif
+      setBackupNudge(!localSt.configured || (af.supported && !af.enabled));
     } catch { setBackupNudge(false); }
   };
 
@@ -60,6 +66,16 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
     await Preferences.set({ key: 'nudge.backup.done', value: '1' });
     setBackupNudge(false);
     if (goSettings) setTab('settings');
+  }
+
+  /** Aktivasi isi-otomatis SATU KETUKAN: dialog konfirmasi sistem, bukan
+   *  menyuruh pengguna menjelajah Setelan Android. */
+  async function enableAutofill() {
+    try {
+      const r = await Setup.requestAutofill();
+      setAutofillOn(r.enabled);
+      if (r.enabled) flash(t('setup.autofill.on'));
+    } catch { /* perangkat tak mendukung — baris sudah tersembunyi */ }
   }
   useEffect(() => { void reload(); }, []);
 
@@ -218,14 +234,32 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
 
           {!sel && !q && backupNudge && entries.length > 0 && (
             <div className="pad" style={{ paddingTop: 0, paddingBottom: 8 }}>
-              <div className="panel row" style={{ padding: 14, gap: 12, borderColor: 'rgba(203,164,94,.3)' }}>
-                <div className="grow">
-                  <div className="entry-title" style={{ fontSize: 15 }}>{t('nudge.backup.title')}</div>
-                  <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('nudge.backup.sub')}</div>
+              <div className="panel" style={{ padding: 14, borderColor: 'rgba(203,164,94,.3)' }}>
+                <div className="row" style={{ gap: 12, marginBottom: 10 }}>
+                  <div className="grow">
+                    <div className="entry-title" style={{ fontSize: 15 }}>{t('setup.title')}</div>
+                    <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('setup.sub')}</div>
+                  </div>
+                  <IconButton icon="close" label={t('nudge.backup.later')} onClick={() => void dismissNudge(false)} />
                 </div>
-                <button className="btn btn-primary" style={{ minHeight: 40, padding: '0 14px' }}
-                  onClick={() => void dismissNudge(true)}>{t('nudge.backup.cta')}</button>
-                <IconButton icon="close" label={t('nudge.backup.later')} onClick={() => void dismissNudge(false)} />
+                {autofillOn !== null && (
+                  <div className="row between" style={{ gap: 10, padding: '8px 0' }}>
+                    <span className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
+                      {autofillOn ? '✓ ' : '1. '}{t('setup.autofill.row')}
+                    </span>
+                    {!autofillOn && (
+                      <button className="btn btn-primary" style={{ minHeight: 38, padding: '0 14px' }}
+                        onClick={() => void enableAutofill()}>{t('setup.enable')}</button>
+                    )}
+                  </div>
+                )}
+                <div className="row between" style={{ gap: 10, padding: '8px 0' }}>
+                  <span className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
+                    {autofillOn !== null ? '2. ' : '1. '}{t('nudge.backup.sub')}
+                  </span>
+                  <button className="btn btn-ghost" style={{ minHeight: 38, padding: '0 14px' }}
+                    onClick={() => void dismissNudge(true)}>{t('nudge.backup.cta')}</button>
+                </div>
               </div>
             </div>
           )}
