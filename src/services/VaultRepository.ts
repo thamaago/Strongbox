@@ -1,4 +1,5 @@
 import { Db, SqlRow } from './db';
+import { SyncState } from './syncState';
 
 /**
  * VaultRepository — CRUD untuk model vault.

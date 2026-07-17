@@ -6,6 +6,15 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 ## [Unreleased]
 
 ### Fixed
+- **Kompilasi nyata (`tsc --noEmit` + vite build) dijalankan pertama kali — 3
+  error sungguhan ditemukan & diperbaiki**: (T-022, KRITIS) import `SyncState`
+  hilang di `VaultRepository.ts` → ReferenceError pada setiap mutasi vault;
+  (T-024, TINGGI) verifikasi password lama di layar ganti-password memanggil
+  `VaultCrypto` mentah dengan properti keliru & 3 argumen hilang → ganti
+  password selalu gagal; (T-023, RENDAH) generik `PRAGMA user_version` salah
+  tipe. Akar sistemiknya (T-025): CI hanya menjalankan vite/esbuild yang
+  MENGUPAS tipe tanpa memeriksanya — langkah `npm run typecheck` kini wajib
+  di ketiga workflow sebelum build.
 - **Pemilih bahasa bisa tertutup diam-diam (T-021)**: emisi `onUnlockChange(false)`
   saat layar pilih bahasa pertama-buka tampil akan menimpanya dengan UnlockScreen
   sebelum pengguna memilih; kini dijaga lewat functional state update.
@@ -70,6 +79,12 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   berkurang justru permukaan serangan — **tidak ada token OAuth untuk dicuri.**
 
 ### Added
+- **Paket rilis lengkap**: catatan rilis GitHub (`docs/RELEASE_NOTES_v1.1.0.md`),
+  catatan rilis Play Console 6 bahasa ≤500 karakter (`store/release-notes-play.md`,
+  tervalidasi skrip), dan 6 screenshot 1080×1920 (`store/screenshots/`) —
+  mockup presisi-desain dari palet Brass Refined nyata, ikon vektor murni
+  (bebas tofu), dengan README yang jujur menyarankan penggantian dengan
+  tangkapan perangkat asli sebelum submit (kebijakan Play).
 - **Setup satu-ketukan untuk orang awam.** Plugin native baru (`SetupPlugin.kt`)
   memakai dialog sistem resmi `ACTION_REQUEST_SET_AUTOFILL_SERVICE`: menjadikan
   Strongbox layanan isi-otomatis kini cukup SATU ketukan + konfirmasi, tanpa

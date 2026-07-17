@@ -41,6 +41,11 @@ jobs:
 
       - name: Install SDK packages (API 34 — sesuai Capacitor 6)
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+      - name: Typecheck (tsc --noEmit)
+        # esbuild/vite TIDAK memeriksa tipe — tanpa langkah ini, error TS
+        # (spt T-022 import hilang) lolos ke produksi. Ditambah pasca insiden
+        # 3 error kompilasi yang hanya tertangkap tsc nyata (CP-013).
+        run: npm run typecheck
 
       - name: Restore fixed debug keystore (untuk SHA-1 stabil / login Google)
         env:

@@ -44,7 +44,7 @@ export const Db = {
     // saat entri dihapus. Dipasang sebelum migrasi/transaksi.
     await this.run('PRAGMA foreign_keys = ON');
     const cur = Number(
-      (await this.all<{ v: number }>('PRAGMA user_version'))[0]?.['user_version'] ?? 0,
+      (await this.all<{ user_version: number }>('PRAGMA user_version'))[0]?.['user_version'] ?? 0,
     );
     const migrations: Array<() => Promise<void>> = [
       // v1 → skema awal

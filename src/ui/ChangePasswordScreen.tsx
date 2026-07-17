@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { VaultService } from '../services/VaultService';
-import { VaultCrypto } from '../services/vaultCrypto';
 import { estimateStrength } from '../services/passwordStrength';
 import { useT } from '../i18n/i18n';
 import { Header, StrengthMeter } from './kit';
@@ -25,8 +24,12 @@ export function ChangePasswordScreen({ onBack, onDone }: {
   async function submit() {
     setBusy(true); setError(null);
     try {
-      // verifikasi password lama (menghasilkan DEK yang sama; aman diulang)
-      await VaultCrypto.unlockWithPassword({ masterPassword: cur });
+      // Verifikasi password lama lewat VaultService — DIA yang tahu mengambil
+      // salt/wrapPw/kdf dari Preferences. Memanggil VaultCrypto mentah dengan
+      // {masterPassword} salah dua kali: nama properti keliru DAN tiga argumen
+      // wajib hilang (T-024; tertangkap begitu `tsc --noEmit` dijalankan nyata).
+      // Aman diulang saat sudah unlocked: unlock ulang menghasilkan DEK sama.
+      await VaultService.unlockWithPassword(cur);
     } catch {
       setError(t('cpw.wrongCurrent')); setBusy(false); return;
     }
