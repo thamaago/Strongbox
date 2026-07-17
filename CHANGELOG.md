@@ -6,6 +6,9 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 ## [Unreleased]
 
 ### Fixed
+- **CI gagal `Cannot find module 'react'` (T-026)**: langkah typecheck (T-025)
+  tersisip sebelum `npm install` — dipindah ke setelah "Install dependencies"
+  di ketiga workflow. Label "Setup Java 17" yang basi ikut dikoreksi.
 - **Kompilasi nyata (`tsc --noEmit` + vite build) dijalankan pertama kali — 3
   error sungguhan ditemukan & diperbaiki**: (T-022, KRITIS) import `SyncState`
   hilang di `VaultRepository.ts` → ReferenceError pada setiap mutasi vault;

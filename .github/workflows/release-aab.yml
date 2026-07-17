@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup Java 17
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -35,14 +35,17 @@ jobs:
       - name: Install SDK packages
         run: |
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
       - name: Typecheck (tsc --noEmit)
         # esbuild/vite TIDAK memeriksa tipe — tanpa langkah ini, error TS
         # (spt T-022 import hilang) lolos ke produksi. Ditambah pasca insiden
         # 3 error kompilasi yang hanya tertangkap tsc nyata (CP-013).
+        # WAJIB setelah "Install dependencies" — tsc butuh node_modules;
+        # sebelumnya tersisip terlalu dini (setelah Install SDK packages) dan
+        # gagal massal dgn "Cannot find module react" (T-026).
         run: npm run typecheck
-
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
 
       - name: Build web (Vite)
         run: npm run build
