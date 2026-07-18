@@ -176,12 +176,33 @@ class VaultServiceImpl {
     this.idleTimer = setTimeout(() => { void this.lock(); }, this.autoLockMs);
   }
 
+  /**
+   * Penjaga picker sistem (T-027). Membuka dialog/picker milik OS — impor
+   * CSV/XML, ekspor/impor .strongbox, pemilih folder SAF, dialog aktivasi
+   * autofill — membuat app "inactive" sesaat, dan kunci-saat-background
+   * menendang pengguna keluar DI TENGAH alur yang mereka mulai sendiri
+   * (mis. impor Pocket → tiba-tiba diminta master password lagi).
+   * Semantik: satu background BERIKUTNYA diampuni; saat app aktif kembali
+   * penjaga otomatis bersih (menutupi kasus pengguna MEMBATALKAN picker,
+   * yang tidak memicu event apa pun di sisi web). Batas 2 menit menjaga
+   * bila pengguna benar-benar pergi dari dalam picker — lewat itu,
+   * kunci-saat-background berlaku normal lagi.
+   */
+  private pickerUntil = 0;
+  expectSystemPicker(maxMs = 120_000): void { this.pickerUntil = Date.now() + maxMs; }
+
   private armBindings() {
     if (this.bound) return;
     this.bound = true;
-    // Lock saat app ke background (mengikuti onPause native).
+    // Lock saat app ke background (mengikuti onPause native) — KECUALI
+    // background itu akibat picker sistem yang sengaja dibuka dari dalam app.
     CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-      if (!isActive) void this.lock();
+      if (isActive) {
+        if (this.pickerUntil) { this.pickerUntil = 0; this.resetIdleTimer(); }
+        return;
+      }
+      if (Date.now() < this.pickerUntil) return; // background disengaja (picker)
+      void this.lock();
     });
   }
 

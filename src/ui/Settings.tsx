@@ -138,6 +138,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
     if (on && !auto.enabled) await toggleAuto(true); // sinkron butuh jadwal push latar
   }
   async function pickLocalFolder() {
+    VaultService.expectSystemPicker(); // pemilih folder SAF = background sesaat
     try { setLocalAuto(await LocalBackup.pickAutoFolder()); onMsg(t('lbk.enabled')); }
     catch (e) { if (!String((e as Error)?.message).includes('cancelled')) onMsg(t('backup.fail')); }
   }
@@ -169,6 +170,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
   }
   async function exportLocal() {
     setBackupBusy('export');
+    VaultService.expectSystemPicker(); // dialog simpan-berkas = background sesaat
     try { await VaultService.exportLocal(); onMsg(t('backup.exported')); }
     catch { onMsg(t('backup.fail')); }
     finally { setBackupBusy(''); }
@@ -176,6 +178,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
   async function importLocal() {
     if (!confirm(t('backup.importConfirm'))) return;
     setBackupBusy('import');
+    VaultService.expectSystemPicker(); // dialog pilih-berkas = background sesaat
     try { await VaultService.importLocal(); onMsg(t('backup.imported')); }
     catch { onMsg(t('backup.fail')); setBackupBusy(''); }
   }
@@ -252,6 +255,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
                   instruksi "buka Setelan → Kata sandi & akun → …" yang jalurnya
                   berbeda-beda antar merek perangkat dan menyulitkan orang awam. */}
               <div className="entry" onClick={autofill.enabled ? undefined : () => {
+                VaultService.expectSystemPicker(); // dialog sistem autofill
                 void Setup.requestAutofill()
                   .then((r) => { setAutofill((a) => ({ ...a, enabled: r.enabled })); if (r.enabled) onMsg(t('setup.autofill.on')); })
                   .catch(() => {});
@@ -392,7 +396,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
             <span className="chev"><Icon name="next" size={18} /></span>
           </div>
           <hr className="divider" />
-          <div className="entry" onClick={busy ? undefined : () => csvInput.current?.click()}>
+          <div className="entry" onClick={busy ? undefined : () => { VaultService.expectSystemPicker(); csvInput.current?.click(); }}>
             <div className="grow">
               <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('import.csv')}</div>
               <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('import.csvSub')}</div>

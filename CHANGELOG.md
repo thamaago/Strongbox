@@ -6,6 +6,12 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 ## [Unreleased]
 
 ### Fixed
+- **Impor CSV/ekspor/pilih folder tak lagi mengunci vault (T-027)**: membuka
+  picker berkas sistem membuat app "inactive" sesaat dan kunci-saat-background
+  menendang pengguna keluar di tengah alur impor (dilaporkan saat impor backup
+  Pocket). Kini ada penjaga `expectSystemPicker()` di 6 titik: background yang
+  disengaja diampuni sekali, bersih otomatis saat kembali, timeout 2 menit
+  menjaga keamanan bila pengguna benar-benar meninggalkan perangkat.
 - **CI gagal `Cannot find module 'react'` (T-026)**: langkah typecheck (T-025)
   tersisip sebelum `npm install` — dipindah ke setelah "Install dependencies"
   di ketiga workflow. Label "Setup Java 17" yang basi ikut dikoreksi.

@@ -4,6 +4,7 @@ import { ClipboardSvc } from '../services/clipboard';
 import { analyzeVault, getBreachStatus } from '../services/auditStats';
 import { Preferences } from '@capacitor/preferences';
 import { LocalBackup } from '../services/localBackup';
+import { VaultService } from '../services/VaultService';
 import { Setup } from '../services/setup';
 import { EntryEditor } from './EntryEditor';
 import { GeneratorScreen } from './GeneratorScreen';
@@ -72,6 +73,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
    *  menyuruh pengguna menjelajah Setelan Android. */
   async function enableAutofill() {
     try {
+      VaultService.expectSystemPicker(); // dialog sistem autofill = background sesaat
       const r = await Setup.requestAutofill();
       setAutofillOn(r.enabled);
       if (r.enabled) flash(t('setup.autofill.on'));

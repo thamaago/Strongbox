@@ -1,3 +1,17 @@
+## CP-016 — 2026-07-14 — Fix T-027: picker sistem tak lagi mengunci vault
+- Wilayah tersentuh: kripto-vault/antarmuka (VaultService.ts, Settings.tsx,
+  Dashboard.tsx)
+- Ringkasan: laporan pengguna — impor CSV Pocket memaksa unlock ulang. Akar:
+  kunci-saat-background menyala saat picker sistem dibuka dari dalam app.
+  Penjaga expectSystemPicker() dipasang di 6 titik (impor CSV/XML, ekspor,
+  impor .strongbox, folder SAF, dialog autofill ×2). Keamanan dijaga: hanya
+  SATU background berikutnya yang diampuni, auto-bersih saat resume, timeout
+  2 menit. Import VaultService di Dashboard dipulihkan. tsc exit 0 + vite
+  build sukses.
+- Titik rollback: non-git — `strongbox-CP-016-2026-07-14.zip`. Sebelumnya: CP-015.
+- Risiko rollback: kembalinya T-027 (UX impor rusak). Tanpa dampak data.
+- Verifikasi pasca-rollback: alur impor CSV di perangkat → akan terkunci lagi.
+- Status: AMAN UNTUK ROLLBACK (tapi tidak disarankan — regresi UX nyata)
 ## CP-015 — 2026-07-14 — Fix urutan langkah CI: typecheck pindah ke setelah npm install
 - Wilayah tersentuh: rilis-ci (3 workflow)
 - Ringkasan: run CI gagal massal `Cannot find module 'react'` karena langkah
