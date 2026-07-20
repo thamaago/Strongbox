@@ -10,6 +10,9 @@ import { Icon, Switch, IconName } from './kit';
 import { useBack } from './useBack';
 import { parseImportCsv } from '../services/importCsv';
 import { parseImportXml, looksLikePocketXml } from '../services/importXml';
+import { looksLikeEncryptedSpass } from '../services/importCsv';
+import { buildExportCsv } from '../services/exportCsv';
+import { importSpass, SpassError } from '../services/importSpass';
 import { LocalBackup } from '../services/localBackup';
 import { SyncService } from '../services/sync';
 import { VaultRepository } from '../services/VaultRepository';
@@ -28,7 +31,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
   const [busy, setBusy] = useState(false);
   const [lastBackup, setLastBackup] = useState<number | null>(null);
   const [autofill, setAutofill] = useState<{ supported: boolean; enabled: boolean }>({ supported: false, enabled: false });
-  const [backupBusy, setBackupBusy] = useState<'' | 'backup' | 'restore' | 'export' | 'import'>('');
+  const [backupBusy, setBackupBusy] = useState<'' | 'backup' | 'restore' | 'export' | 'import' | 'exportcsv'>('');
   const [auto, setAuto] = useState<{ enabled: boolean; hours: number }>({ enabled: false, hours: 24 });
   const [bstate, setBstate] = useState<BackupState | null>(null);
   const [hasRec, setHasRec] = useState(false);
@@ -88,6 +91,10 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
     setBusy(true);
     try {
       const text = await file.text();
+      // .spass Samsung Pass TERENKRIPSI (kunci ada di Samsung Account+Knox,
+      // bukan di berkas) — mustahil dibaca app mana pun di luar Samsung.
+      // Beri arahan yang benar alih-alih gagal senyap sebagai "CSV rusak".
+      if (looksLikeEncryptedSpass(text, file.name)) { await importSpassText(text); return; }
       if (looksLikePocketXml(text)) { await importXmlText(text); return; }
       const { items, format, skipped } = parseImportCsv(text);
       if (items.length === 0) { onMsg(t('import.none')); return; }
@@ -106,6 +113,41 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
       alert(t('import.deleteReminder'));
     } catch { onMsg(t('import.fail')); }
     finally { setBusy(false); }
+  }
+
+  /**
+   * Impor Samsung Pass (.spass). Password ekspor diminta di sini dan HANYA
+   * dipakai untuk PBKDF2 lokal — tidak disimpan, tidak dikirim ke mana pun.
+   */
+  async function importSpassText(text: string) {
+    const pw = prompt(t('spass.askPassword'));
+    if (!pw) return;
+    onMsg(t('spass.working'));
+    try {
+      const { items, skipped } = await importSpass(text, pw);
+      if (!confirm(t('import.confirm', { n: items.length, format: 'Samsung Pass' }))) return;
+      const groups = await VaultRepository.listGroups();
+      const gname = t('spass.groupName');
+      const group = groups.find((g) => g.title === gname) ?? await VaultRepository.createGroup(gname);
+      for (const it of items) {
+        const fields: Array<{ label: string; value: string; secret: boolean; kind?: 'text' | 'totp' }> = [];
+        if (it.username) fields.push({ label: t('editor.f.username'), value: it.username, secret: false });
+        if (it.password) fields.push({ label: t('editor.f.password'), value: it.password, secret: true });
+        if (it.totp) fields.push({ label: 'TOTP', value: it.totp, secret: true, kind: 'totp' });
+        await VaultRepository.saveEntry({
+          groupId: group.id, title: it.title, domain: it.domain,
+          packageName: it.packageName, // entri aplikasi Samsung → autofill in-app
+          notes: it.notes, fields,
+        });
+      }
+      onMsg(t('import.done', { n: items.length, skipped }));
+      alert(t('import.deleteReminder'));
+    } catch (e) {
+      const code = e instanceof SpassError ? e.code : '';
+      onMsg(code === 'bad_password' ? t('spass.badPassword')
+        : code === 'empty' ? t('spass.unknownLayout')
+        : t('import.fail'));
+    }
   }
 
   /** Impor XML gaya Pocket/eWallet/Handy Safe — grup & field kustom asli dipertahankan. */
@@ -168,6 +210,26 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
     setAuto((a) => ({ ...a, hours }));
     if (auto.enabled) await VaultService.setAutoBackup(true, hours);
   }
+  /** Ekspor CSV polos — untuk pindah ke pengelola lain. Diberi peringatan tegas. */
+  async function exportCsvPlain() {
+    if (!confirm(t('export.csvWarn'))) return;
+    setBackupBusy('exportcsv');
+    try {
+      const { csv, count } = await buildExportCsv();
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `strongbox-export-${new Date().toISOString().slice(0, 10)}.csv`;
+      VaultService.expectSystemPicker(); // dialog simpan/berbagi = background sesaat
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      onMsg(t('export.csvDone', { n: count }));
+      alert(t('export.csvReminder'));
+    } catch { onMsg(t('backup.fail')); }
+    finally { setBackupBusy(''); }
+  }
+
   async function exportLocal() {
     setBackupBusy('export');
     VaultService.expectSystemPicker(); // dialog simpan-berkas = background sesaat
@@ -392,6 +454,16 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
             <div className="grow">
               <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{backupBusy === 'import' ? '…' : t('backup.import')}</div>
               <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('backup.importSub')}</div>
+            </div>
+            <span className="chev"><Icon name="next" size={18} /></span>
+          </div>
+          <hr className="divider" />
+          <div className="entry" onClick={backupBusy ? undefined : exportCsvPlain}>
+            <div className="grow">
+              <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>
+                {backupBusy === 'exportcsv' ? '…' : t('export.csv')}
+              </div>
+              <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('export.csvSub')}</div>
             </div>
             <span className="chev"><Icon name="next" size={18} /></span>
           </div>

@@ -344,6 +344,17 @@ const id: Dict = {
   "setup.autofill.on": "Isi-otomatis aktif ✓",
   "setup.autofill.onSub": "Aktif — Strongbox mengisi & menyimpan login di app lain",
   "setup.autofill.offSub": "Satu ketukan — dialog sistem akan meminta konfirmasi",
+  "import.spass": "Berkas .spass Samsung terdeteksi. Masukkan password ekspor untuk membukanya.",
+  "export.csv": "Ekspor ke CSV",
+  "export.csvSub": "Untuk pindah ke pengelola lain \u2014 TIDAK terenkripsi",
+  "export.csvWarn": "Berkas CSV berisi semua sandi Anda dalam bentuk POLOS, tanpa enkripsi. Hanya lakukan bila Anda akan segera mengimpornya ke aplikasi lain. Lanjutkan?",
+  "export.csvDone": "{n} entri diekspor ke CSV",
+  "export.csvReminder": "Selesai. PENTING: hapus berkas CSV itu segera setelah dipakai \u2014 isinya sandi polos.",
+  "spass.askPassword": "Masukkan password ekspor yang Anda buat di Samsung Pass saat mengekspor berkas ini. Password hanya diproses di perangkat ini.",
+  "spass.working": "Mendekripsi berkas Samsung Pass\u2026",
+  "spass.badPassword": "Password ekspor salah. Coba lagi dengan password yang Anda tetapkan saat ekspor di Samsung Pass.",
+  "spass.unknownLayout": "Dekripsi berhasil, tetapi susunan data versi Samsung Pass ini belum dikenali. Laporkan agar bisa ditambahkan.",
+  "spass.groupName": "Samsung Pass",
 };
 
 const en: Dict = {
@@ -659,6 +670,17 @@ const en: Dict = {
   "setup.autofill.on": "Autofill enabled ✓",
   "setup.autofill.onSub": "On — Strongbox fills & saves logins in other apps",
   "setup.autofill.offSub": "One tap — a system dialog will ask to confirm",
+  "import.spass": "Samsung .spass file detected. Enter your export password to open it.",
+  "export.csv": "Export to CSV",
+  "export.csvSub": "To move to another manager \u2014 NOT encrypted",
+  "export.csvWarn": "A CSV file contains all your passwords in PLAIN text, with no encryption. Only do this if you will import it into another app right away. Continue?",
+  "export.csvDone": "{n} entries exported to CSV",
+  "export.csvReminder": "Done. IMPORTANT: delete that CSV file as soon as you are finished \u2014 it holds plain-text passwords.",
+  "spass.askPassword": "Enter the export password you set in Samsung Pass when exporting this file. It is processed on this device only.",
+  "spass.working": "Decrypting Samsung Pass file\u2026",
+  "spass.badPassword": "Wrong export password. Try again with the password you set when exporting from Samsung Pass.",
+  "spass.unknownLayout": "Decryption worked, but this Samsung Pass version's data layout isn't recognised yet. Please report it so support can be added.",
+  "spass.groupName": "Samsung Pass",
 };
 
 
@@ -975,6 +997,17 @@ const de: Dict = {
   "setup.autofill.on": "Autofill aktiviert ✓",
   "setup.autofill.onSub": "Aktiv — Strongbox füllt & speichert Logins in anderen Apps",
   "setup.autofill.offSub": "Ein Tipp — ein Systemdialog bittet um Bestätigung",
+  "import.spass": "Samsung-.spass-Datei erkannt. Gib dein Export-Passwort ein, um sie zu \u00f6ffnen.",
+  "export.csv": "Als CSV exportieren",
+  "export.csvSub": "Zum Wechsel zu einem anderen Manager \u2014 NICHT verschl\u00fcsselt",
+  "export.csvWarn": "Eine CSV-Datei enth\u00e4lt alle deine Passw\u00f6rter im KLARTEXT, ohne Verschl\u00fcsselung. Mache das nur, wenn du sie sofort in eine andere App importierst. Fortfahren?",
+  "export.csvDone": "{n} Eintr\u00e4ge als CSV exportiert",
+  "export.csvReminder": "Fertig. WICHTIG: L\u00f6sche die CSV-Datei sofort nach Gebrauch \u2014 sie enth\u00e4lt Klartext-Passw\u00f6rter.",
+  "spass.askPassword": "Gib das Export-Passwort ein, das du in Samsung Pass beim Export dieser Datei festgelegt hast. Es wird nur auf diesem Ger\u00e4t verarbeitet.",
+  "spass.working": "Samsung-Pass-Datei wird entschl\u00fcsselt\u2026",
+  "spass.badPassword": "Falsches Export-Passwort. Versuche es mit dem Passwort, das du beim Export in Samsung Pass gesetzt hast.",
+  "spass.unknownLayout": "Entschl\u00fcsselung erfolgreich, aber das Datenlayout dieser Samsung-Pass-Version wird noch nicht erkannt. Bitte melden.",
+  "spass.groupName": "Samsung Pass",
 };
 
 const fr: Dict = {
@@ -1290,6 +1323,17 @@ const fr: Dict = {
   "setup.autofill.on": "Autofill activé ✓",
   "setup.autofill.onSub": "Actif — Strongbox remplit et enregistre les identifiants ailleurs",
   "setup.autofill.offSub": "Un seul geste — une boîte de dialogue système confirmera",
+  "import.spass": "Fichier .spass Samsung d\u00e9tect\u00e9. Saisissez votre mot de passe d'export pour l'ouvrir.",
+  "export.csv": "Exporter en CSV",
+  "export.csvSub": "Pour migrer vers un autre gestionnaire \u2014 NON chiffr\u00e9",
+  "export.csvWarn": "Un fichier CSV contient tous vos mots de passe EN CLAIR, sans chiffrement. Ne le faites que si vous l'importez aussit\u00f4t dans une autre app. Continuer ?",
+  "export.csvDone": "{n} entr\u00e9es export\u00e9es en CSV",
+  "export.csvReminder": "Termin\u00e9. IMPORTANT : supprimez ce fichier CSV d\u00e8s que vous avez fini \u2014 il contient des mots de passe en clair.",
+  "spass.askPassword": "Saisissez le mot de passe d'export d\u00e9fini dans Samsung Pass lors de l'export de ce fichier. Il est trait\u00e9 uniquement sur cet appareil.",
+  "spass.working": "D\u00e9chiffrement du fichier Samsung Pass\u2026",
+  "spass.badPassword": "Mot de passe d'export incorrect. R\u00e9essayez avec celui d\u00e9fini lors de l'export depuis Samsung Pass.",
+  "spass.unknownLayout": "D\u00e9chiffrement r\u00e9ussi, mais la structure de donn\u00e9es de cette version de Samsung Pass n'est pas encore reconnue. Merci de le signaler.",
+  "spass.groupName": "Samsung Pass",
 };
 
 
@@ -1606,6 +1650,17 @@ const es: Dict = {
   "setup.autofill.on": "Autocompletado activado ✓",
   "setup.autofill.onSub": "Activo — Strongbox rellena y guarda accesos en otras apps",
   "setup.autofill.offSub": "Un toque — un diálogo del sistema pedirá confirmación",
+  "import.spass": "Archivo .spass de Samsung detectado. Introduce tu contrase\u00f1a de exportaci\u00f3n para abrirlo.",
+  "export.csv": "Exportar a CSV",
+  "export.csvSub": "Para migrar a otro gestor \u2014 SIN cifrar",
+  "export.csvWarn": "Un archivo CSV contiene todas tus contrase\u00f1as en TEXTO PLANO, sin cifrado. Hazlo solo si vas a importarlo enseguida en otra app. \u00bfContinuar?",
+  "export.csvDone": "{n} entradas exportadas a CSV",
+  "export.csvReminder": "Listo. IMPORTANTE: elimina ese archivo CSV en cuanto termines \u2014 contiene contrase\u00f1as sin cifrar.",
+  "spass.askPassword": "Introduce la contrase\u00f1a de exportaci\u00f3n que definiste en Samsung Pass al exportar este archivo. Se procesa solo en este dispositivo.",
+  "spass.working": "Descifrando el archivo de Samsung Pass\u2026",
+  "spass.badPassword": "Contrase\u00f1a de exportaci\u00f3n incorrecta. Int\u00e9ntalo con la que definiste al exportar desde Samsung Pass.",
+  "spass.unknownLayout": "El descifrado funcion\u00f3, pero la estructura de datos de esta versi\u00f3n de Samsung Pass a\u00fan no se reconoce. Rep\u00f3rtalo para poder a\u00f1adirla.",
+  "spass.groupName": "Samsung Pass",
 };
 
 const pt: Dict = {
@@ -1921,6 +1976,17 @@ const pt: Dict = {
   "setup.autofill.on": "Preenchimento automático ativado ✓",
   "setup.autofill.onSub": "Ativo — o Strongbox preenche e salva logins em outros apps",
   "setup.autofill.offSub": "Um toque — um diálogo do sistema pedirá confirmação",
+  "import.spass": "Arquivo .spass da Samsung detectado. Digite sua senha de exporta\u00e7\u00e3o para abri-lo.",
+  "export.csv": "Exportar para CSV",
+  "export.csvSub": "Para migrar para outro gerenciador \u2014 SEM criptografia",
+  "export.csvWarn": "Um arquivo CSV cont\u00e9m todas as suas senhas em TEXTO PURO, sem criptografia. Fa\u00e7a isso apenas se for import\u00e1-lo logo em outro app. Continuar?",
+  "export.csvDone": "{n} entradas exportadas para CSV",
+  "export.csvReminder": "Pronto. IMPORTANTE: exclua esse arquivo CSV assim que terminar \u2014 ele cont\u00e9m senhas sem criptografia.",
+  "spass.askPassword": "Digite a senha de exporta\u00e7\u00e3o que voc\u00ea definiu no Samsung Pass ao exportar este arquivo. Ela \u00e9 processada apenas neste dispositivo.",
+  "spass.working": "Descriptografando o arquivo do Samsung Pass\u2026",
+  "spass.badPassword": "Senha de exporta\u00e7\u00e3o incorreta. Tente novamente com a senha definida ao exportar do Samsung Pass.",
+  "spass.unknownLayout": "A descriptografia funcionou, mas o layout de dados desta vers\u00e3o do Samsung Pass ainda n\u00e3o \u00e9 reconhecido. Por favor, reporte.",
+  "spass.groupName": "Samsung Pass",
 };
 
 export const strings: Record<Lang, Dict> = { id, en, de, fr, es, pt };

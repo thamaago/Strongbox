@@ -15,6 +15,25 @@ export interface ParsedItem {
 
 export interface ImportResult { items: ParsedItem[]; format: string; skipped: number }
 
+/**
+ * Deteksi berkas ekspor Samsung Pass (.spass) yang TERENKRIPSI.
+ *
+ * Isinya base64 dari ciphertext (entropi ~8.0 bit/byte, tanpa tanda tangan
+ * format). Kuncinya diturunkan dari Samsung Account + Knox pada perangkat
+ * asal — TIDAK ada di dalam berkas. Karena itu berkas ini tidak mungkin
+ * didekripsi oleh app mana pun di luar ekosistem Samsung; ini batas
+ * arsitektur, bukan soal usaha. Kita deteksi agar bisa memberi arahan
+ * yang benar (pakai menu ekspor CSV Samsung Pass), bukan gagal senyap.
+ */
+export function looksLikeEncryptedSpass(text: string, filename = ''): boolean {
+  if (/\.spass$/i.test(filename)) return true;
+  const head = text.slice(0, 4096).trim();
+  if (head.length < 512) return false;
+  // base64 murni panjang tanpa koma/newline = ciri ekspor terenkripsi,
+  // bukan CSV (CSV selalu punya pemisah kolom di baris pertama).
+  return /^[A-Za-z0-9+/=]+$/.test(head) && !head.includes(',') && !head.includes(';');
+}
+
 /** Parser CSV RFC-4180: kutip ganda, koma/; dalam kutipan, newline dalam kutipan. */
 export function parseCsv(text: string, delim: ',' | ';'): string[][] {
   const rows: string[][] = [];
@@ -74,19 +93,22 @@ export function parseImportCsv(text: string): ImportResult {
   else if (col(header, 'name') >= 0 && col(header, 'url') >= 0 && col(header, 'username') >= 0 && col(header, 'password') >= 0) format = 'chrome';
 
   const idx = {
+    // Alias sengaja LUAS: ekspor CSV Samsung Pass / Samsung Internet dan
+    // pengelola lain memakai penamaan header yang berbeda-beda. Mencocokkan
+    // banyak alias jauh lebih tahan-banting daripada mengunci satu format.
     title: format === 'bitwarden' ? col(header, 'name')
       : format === 'lastpass' ? col(header, 'name')
-      : col(header, 'name', 'title', 'judul', 'account'),
+      : col(header, 'name', 'title', 'judul', 'account', 'account name', 'site name', 'site', 'app', 'app name', 'label'),
     url: format === 'bitwarden' ? col(header, 'login_uri')
-      : col(header, 'url', 'uri', 'website', 'web site', 'login_uri', 'situs'),
+      : col(header, 'url', 'uri', 'website', 'web site', 'login_uri', 'situs', 'login url', 'login_url', 'sign-on url', 'origin', 'origin_url', 'hostname', 'domain', 'address'),
     user: format === 'bitwarden' ? col(header, 'login_username')
-      : col(header, 'username', 'user', 'login', 'email', 'login name', 'pengguna'),
+      : col(header, 'username', 'user', 'login', 'email', 'login name', 'pengguna', 'user name', 'user id', 'userid', 'id', 'account id', 'e-mail', 'email address'),
     pass: format === 'bitwarden' ? col(header, 'login_password')
-      : col(header, 'password', 'pass', 'sandi', 'kata sandi'),
+      : col(header, 'password', 'pass', 'sandi', 'kata sandi', 'pwd', 'passwd', 'password value'),
     totp: format === 'bitwarden' ? col(header, 'login_totp')
-      : col(header, 'totp', 'otp', 'otpauth', '2fa'),
+      : col(header, 'totp', 'otp', 'otpauth', '2fa', 'otp secret', 'totp secret', 'two-factor secret'),
     notes: format === 'lastpass' ? col(header, 'extra')
-      : col(header, 'notes', 'note', 'catatan', 'comments', 'extra'),
+      : col(header, 'notes', 'note', 'catatan', 'comments', 'extra', 'memo', 'description', 'remark'),
     type: format === 'bitwarden' ? col(header, 'type') : -1,
   };
   if (idx.pass < 0 && idx.user < 0) return { items: [], format: 'unknown', skipped: data.length };
