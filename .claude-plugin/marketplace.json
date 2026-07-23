@@ -1,0 +1,11 @@
+{
+  "name": "strongbox-vault",
+  "owner": "thamaago",
+  "plugins": [
+    {
+      "name": "strongbox-vault-devkit",
+      "source": "./",
+      "description": "Devkit internal proyek Strongbox Vault (bukan untuk distribusi publik — spesifik arsitektur repo ini)."
+    }
+  ]
+}

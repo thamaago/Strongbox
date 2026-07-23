@@ -4,7 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.os.CancellationSignal
-import android.service.credentials.CredentialProviderService
+import androidx.credentials.provider.CredentialProviderService
 import androidx.annotation.RequiresApi
 import androidx.credentials.exceptions.ClearCredentialException
 import androidx.credentials.exceptions.CreateCredentialException
