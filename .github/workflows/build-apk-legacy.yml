@@ -42,7 +42,7 @@ jobs:
       - name: Install SDK packages (API 34 — sesuai Capacitor 6)
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
-      - name: Restore fixed debug keystore (untuk SHA-1 stabil / login Google)
+      - name: Restore fixed debug keystore (opsional — SHA-1 debug stabil antar build)
         env:
           DEBUG_KS_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
@@ -52,7 +52,7 @@ jobs:
             keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey \
               -storepass android -keypass android | grep "SHA1:" || true
           else
-            echo "PERINGATAN: secret ANDROID_DEBUG_KEYSTORE_B64 tidak diset → SHA-1 berubah tiap build → login Google gagal (kode 10)."
+            echo "Info: secret ANDROID_DEBUG_KEYSTORE_B64 tidak diset — SHA-1 debug berubah tiap build (opsional sejak v1.1.0; Google Sign-In/Drive dihapus, diganti SAF)."
           fi
 
       - name: Install dependencies
@@ -65,6 +65,10 @@ jobs:
         # sebelumnya tersisip terlalu dini (setelah Install SDK packages) dan
         # gagal massal dgn "Cannot find module react" (T-026).
         run: npm run typecheck
+      - name: Unit tests (vitest)
+        # Menangkap regresi PERILAKU yang typecheck tak bisa lihat:
+        # vektor TOTP RFC 6238, parser impor, invarian generator.
+        run: npm test
 
       # Turunkan HANYA lapisan build (Capacitor), bukan kode aplikasi.
       # apply-native.mjs mendeteksi Capacitor terpasang dan otomatis memilih

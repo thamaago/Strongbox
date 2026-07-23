@@ -46,6 +46,10 @@ jobs:
         # sebelumnya tersisip terlalu dini (setelah Install SDK packages) dan
         # gagal massal dgn "Cannot find module react" (T-026).
         run: npm run typecheck
+      - name: Unit tests (vitest)
+        # Menangkap regresi PERILAKU yang typecheck tak bisa lihat:
+        # vektor TOTP RFC 6238, parser impor, invarian generator.
+        run: npm test
 
       - name: Build web (Vite)
         run: npm run build

@@ -45,9 +45,10 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
   });
 
   const [sync, setSync] = useState<'idle' | 'checking' | 'pulled' | 'conflict'>('idle');
-  const [syncBusy, setSyncBusy] = useState(false);
   // Gerbang: unlock DILARANG saat sinkron menyentuh app.db (checking/pull/konflik)
-  const syncBlocking = sync === 'checking' || sync === 'conflict' || syncBusy;
+  // Layar kunci hanya diblokir saat pemeriksaan/pull otomatis menimpa app.db.
+  // Konflik TIDAK lagi memblokir: penyelesaiannya (merge) berjalan setelah unlock.
+  const syncBlocking = sync === 'checking';
 
   // Sinkron antar perangkat: dievaluasi SAAT TERKUNCI (titik teraman — tak ada
   // koneksi DB terbuka, tak ada editan berjalan). Pull otomatis hanya bila
@@ -66,13 +67,14 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
     })();
   }, []);
 
-  async function resolveConflict(useCloud: boolean) {
-    setSyncBusy(true);
-    try {
-      if (useCloud) { await SyncService.pull(); setSync('pulled'); }
-      else { await SyncService.push(); setSync('idle'); }
-    } catch { setSync('idle'); }
-    finally { setSyncBusy(false); }
+  /**
+   * Konflik TIDAK lagi diselesaikan dengan membuang salah satu sisi. Merge
+   * per-entri butuh vault terbuka (perlu kunci), jadi di sini kita hanya
+   * menandainya; App menjalankan penggabungan segera setelah unlock.
+   */
+  async function proceedToMerge() {
+    await SyncService.markPendingMerge();
+    setSync('idle');
   }
 
   useEffect(() => {
@@ -186,10 +188,8 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
             <>
               <span style={{ fontSize: 14 }}>{t('sync.conflict')}</span>
               <div className="row" style={{ gap: 8 }}>
-                <button className="btn btn-ghost grow" disabled={syncBusy}
-                  onClick={() => void resolveConflict(false)}>{t('sync.keepLocal')}</button>
-                <button className="btn btn-primary grow" disabled={syncBusy}
-                  onClick={() => void resolveConflict(true)}>{t('sync.takeCloud')}</button>
+                <button className="btn btn-ghost grow"
+                  onClick={() => void proceedToMerge()}>{t('sync.mergeNow')}</button>
               </div>
             </>
           )}

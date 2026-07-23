@@ -32,6 +32,9 @@ class SqlCipherPlugin : Plugin() {
         System.loadLibrary("sqlcipher")
     }
 
+    /** Kunci koneksi aktif; null saat terkunci. Lihat catatan di open(). */
+    private var openKeyHex: String? = null
+
     private fun dbFile(name: String): File =
         context.getDatabasePath(name).also { it.parentFile?.mkdirs() }
 
@@ -60,6 +63,11 @@ class SqlCipherPlugin : Plugin() {
         try {
             db?.close()
             db = SQLiteDatabase.openOrCreateDatabase(dbFile(name), rawKey(keyHex), null, null, null)
+            // Kunci disimpan HANYA selama koneksi hidup, semata agar ATTACH
+            // (merge sinkron per-entri) tak perlu meminta DEK menyeberang ke JS
+            // lagi. Dibuang di close(). Handle DB sendiri sudah memegang kunci
+            // secara internal, jadi ini tidak menambah permukaan serangan baru.
+            openKeyHex = keyHex
             applyLowMemoryPragmas(db!!)
             db!!.rawQuery("SELECT count(*) FROM sqlite_master", null).use { /* validasi kunci */ }
             call.resolve(JSObject().put("ok", true))
@@ -73,6 +81,7 @@ class SqlCipherPlugin : Plugin() {
     fun close(call: PluginCall) {
         try { db?.close() } catch (_: Exception) {}
         db = null
+        openKeyHex = null
         call.resolve(JSObject().put("ok", true))
     }
 
@@ -119,6 +128,50 @@ class SqlCipherPlugin : Plugin() {
     }
 
     // ───────────────── execute / query ─────────────────
+
+    /**
+     * Lampirkan berkas vault LAIN (hasil unduhan sinkron) sebagai skema kedua,
+     * memakai kunci yang sama dengan koneksi aktif. Dipakai merge per-entri:
+     * dengan begitu perbandingan baris dilakukan di dalam SQLite, tanpa
+     * mengeluarkan isi vault ke lapisan JS.
+     */
+    @PluginMethod
+    fun attach(call: PluginCall) {
+        val path = call.getString("path") ?: return call.reject("path required")
+        val alias = call.getString("alias") ?: "remote"
+        val d = db ?: return call.reject("db_not_open")
+        val key = openKeyHex ?: return call.reject("no_key")
+        if (!alias.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$"))) return call.reject("bad_alias")
+
+        // KERAS: hanya berkas staging milik kita sendiri yang boleh dilampirkan.
+        // Tanpa batas ini, siapa pun yang bisa memanggil jembatan (mis. lewat
+        // celah di WebView) dapat me-ATTACH berkas sembarang DAN membaca/menulisnya
+        // memakai kunci vault — jalur eksfiltrasi yang sangat berbahaya (T-036).
+        val allowed = File(File(context.filesDir, "merge"), "remote.db").canonicalPath
+        val requested = try { File(path).canonicalPath } catch (_: Exception) { null }
+        if (requested != allowed) return call.reject("path_not_allowed")
+
+        try {
+            val safePath = requested.replace("'", "''")
+            d.rawExecSQL("ATTACH DATABASE '$safePath' AS $alias KEY \"x'$key'\"")
+            call.resolve(JSObject().put("ok", true))
+        } catch (e: Exception) {
+            // JANGAN pernah meneruskan pesan exception mentah: pesan SQLite bisa
+            // memuat ULANG pernyataan SQL yang gagal — termasuk kunci vault di
+            // dalamnya — sehingga DEK bocor ke lapisan JS/log (T-037).
+            call.reject("attach_failed")
+        }
+    }
+
+    @PluginMethod
+    fun detach(call: PluginCall) {
+        val alias = call.getString("alias") ?: "remote"
+        if (!alias.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$"))) return call.reject("bad_alias")
+        try {
+            db?.rawExecSQL("DETACH DATABASE $alias")
+            call.resolve(JSObject().put("ok", true))
+        } catch (e: Exception) { call.reject("detach_failed") }
+    }
 
     @PluginMethod
     fun execute(call: PluginCall) {

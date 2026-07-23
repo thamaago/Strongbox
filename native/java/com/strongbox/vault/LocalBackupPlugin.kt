@@ -414,6 +414,63 @@ class LocalBackupPlugin : Plugin() {
         }.start()
     }
 
+    /**
+     * Siapkan vault REMOTE untuk merge per-entri: ambil `strongbox-sync.strongbox`
+     * dari folder SAF, ekstrak `app.db`-nya ke penyimpanan privat aplikasi, lalu
+     * kembalikan path-nya agar bisa di-ATTACH.
+     *
+     * Berkas yang ditulis tetap berupa vault SQLCipher TERENKRIPSI — tidak ada
+     * plaintext yang menyentuh disk. Wajib dibersihkan lewat clearStagedDb().
+     */
+    @PluginMethod
+    fun stageRemoteDb(call: PluginCall) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val uriStr = prefs.getString(KEY_FOLDER, null) ?: return call.reject("no_folder")
+        Thread {
+            try {
+                val tree = Uri.parse(uriStr)
+                val resolver = context.contentResolver
+                val id = findChildDocId(resolver, tree, SYNC_FILE)
+                    ?: return@Thread call.reject("no_remote_backup")
+                val doc = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                val outDir = File(context.filesDir, "merge").also { it.mkdirs() }
+                val out = File(outDir, "remote.db")
+                var meta: JSONObject? = null
+                var wrote = false
+                resolver.openInputStream(doc)?.use { input ->
+                    ZipInputStream(input).use { zip ->
+                        val buf = ByteArray(8192)
+                        var e = zip.nextEntry
+                        while (e != null) {
+                            when (e.name) {
+                                FILE -> {
+                                    out.outputStream().use { o ->
+                                        var n: Int
+                                        while (zip.read(buf).also { n = it } >= 0) o.write(buf, 0, n)
+                                    }
+                                    wrote = true
+                                }
+                                "meta.json" -> meta = JSONObject(String(zip.readBytes()))
+                            }
+                            e = zip.nextEntry
+                        }
+                    }
+                } ?: return@Thread call.reject("open_failed")
+                if (!wrote) { out.delete(); return@Thread call.reject("invalid_backup") }
+                call.resolve(JSObject().put("path", out.absolutePath)
+                    .put("ts", meta?.optLong("ts") ?: 0L)
+                    .put("sha256", meta?.optString("sha256") ?: ""))
+            } catch (e: Exception) { call.reject("stage_failed: ${e.message}") }
+        }.start()
+    }
+
+    /** Hapus salinan vault remote yang dipakai merge. WAJIB dipanggil setelah selesai. */
+    @PluginMethod
+    fun clearStagedDb(call: PluginCall) {
+        try { File(File(context.filesDir, "merge"), "remote.db").delete() } catch (_: Exception) {}
+        call.resolve(JSObject().put("ok", true))
+    }
+
     // ─────────────── auto-backup terjadwal (WorkManager) ───────────────
     // Dipindah dari DriveBackupPlugin (dihapus) — kini generik, tak terikat akun.
 

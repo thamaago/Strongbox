@@ -124,7 +124,13 @@ export function parseImportCsv(text: string): ImportResult {
     const password = get(idx.pass);
     const totp = get(idx.totp);
     const notes = get(idx.notes);
-    if (!title && !username && !password) { skipped++; continue; }
+    // Lewati baris yang TIDAK punya isi apa pun selain label. Ekspor CSV kerap
+    // memuat baris penanda kategori / baris ekor kosong; tanpa penjaga ini
+    // mereka jadi entri hampa yang mengotori vault (T-031, ditemukan uji).
+    // Sengaja KONSERVATIF: url/catatan/TOTP saja sudah cukup untuk disimpan —
+    // yang dibuang hanya baris yang benar-benar tak berisi apa-apa.
+    const hasContent = Boolean(username || password || totp || notes || domain);
+    if (!hasContent) { skipped++; continue; }
     items.push({
       title: title || domain || username || 'Tanpa judul',
       domain, username: username || undefined, password: password || undefined,

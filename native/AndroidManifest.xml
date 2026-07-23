@@ -19,7 +19,7 @@
         android:theme="@style/AppTheme">
 
         <!-- allowBackup=false (anti-temuan #1/#8): blob terbungkus pun tak ikut
-             ADB backup. Vault hanya berpindah lewat sinkronisasi Drive sadar-enkripsi. -->
+             ADB backup. Vault hanya berpindah lewat berkas terenkripsi di folder pilihan pengguna (SAF). -->
 
         <activity
             android:name=".MainActivity"
@@ -45,6 +45,13 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Jembatan passkey Credential Manager (T-034). Dilaunch via PendingIntent
+             dari StrongboxCredentialProviderService. BELUM DIVERIFIKASI DI PERANGKAT. -->
+        <activity
+            android:name=".PasskeyActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- AutofillService dengan binding paket/domain (anti-temuan #2).
              Dilindungi izin sistem; hanya OS yang boleh bind. API 26+. -->
         <service
@@ -59,6 +66,24 @@
                 android:resource="@xml/autofill_service" />
         </service>
 
+
+        <!-- PASSKEY: mendaftarkan app sebagai penyedia kredensial sistem.
+             Dilindungi permission BIND_CREDENTIAL_PROVIDER_SERVICE sehingga
+             HANYA sistem Android yang boleh mengikat service ini. Pengguna
+             tetap harus mengaktifkannya di Setelan → Sandi & akun. -->
+        <service
+            android:name=".StrongboxCredentialProviderService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.credentials.provider"
+                android:resource="@xml/provider" />
+        </service>
     </application>
 </manifest>
 

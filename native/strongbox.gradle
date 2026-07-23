@@ -43,6 +43,11 @@ dependencies {
     // PublicSuffix (eTLD+1) untuk anti-phishing autofill + Digital Asset Links
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
 
+    // Passkey — bertindak sebagai CREDENTIAL PROVIDER bagi app/browser lain.
+    // API provider (androidx.credentials.provider.*) butuh API 34+; app tetap
+    // berjalan di versi lebih lama, hanya fitur passkey yang tidak muncul.
+    implementation "androidx.credentials:credentials:1.3.0"
+
     // Backup terjadwal latar belakang
     implementation "androidx.work:work-runtime-ktx:2.9.1"
 }

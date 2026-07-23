@@ -339,8 +339,11 @@ class VaultCryptoPlugin : Plugin() {
         try {
             // 1) DEK acak baru.
             dek = randomBytes(DEK_LEN)
-            // 2) TODO(db): buka app.db lama dgn PRAGMA key='<oldPassword>',
-            //    lalu PRAGMA rekey="x'<hex(dek)>'"; (lakukan di SQLCipher helper).
+            // 2) Rekey app.db lama TIDAK dilakukan di sini — dikembalikan sbg
+            //    `rekeyToHex`. Pemanggil (VaultService.migrateFromV2 → Db.rekey)
+            //    meneruskannya ke SqlCipherPlugin.rekey, yang membuka DB lama dgn
+            //    password lama lalu menjalankan `PRAGMA rekey`. (BUKAN pekerjaan
+            //    tertunda — implementasi lengkap ada di SqlCipherPlugin.rekey.)
             // 3) Bungkus DEK dgn KEK dari password lama (pengguna boleh ganti nanti).
             val salt = randomBytes(SALT_LEN)
             val kdf = chooseKdfDescriptor()

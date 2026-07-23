@@ -28,6 +28,11 @@ export interface LocalBackupPlugin {
   /** Unduh + verifikasi integritas berkas sinkron, lalu timpa DB lokal. */
   syncPull(): Promise<{ ok: true; size: number; time: number }>;
 
+  /** Siapkan vault remote (ekstrak app.db terenkripsi) utk merge per-entri. */
+  stageRemoteDb(): Promise<{ path: string; ts: number; sha256: string }>;
+  /** Hapus salinan vault remote setelah merge selesai. */
+  clearStagedDb(): Promise<{ ok: true }>;
+
   /** Jadwalkan/batalkan backup+sinkron periodik (WorkManager). */
   setAutoBackup(opts: { enabled: boolean; intervalHours?: number }): Promise<{ enabled: boolean; intervalHours?: number }>;
   /** Status WorkManager + waktu/hasil run terakhir (untuk UI). */

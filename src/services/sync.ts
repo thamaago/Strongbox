@@ -19,6 +19,7 @@
 
 import { Preferences } from '@capacitor/preferences';
 import { LocalBackup } from './localBackup';
+import { mergeRemoteIntoLocal, type MergeReport } from './mergeSync';
 
 export type SyncDecision =
   | { kind: 'off' | 'inSync' | 'noRemote' }
@@ -26,7 +27,7 @@ export type SyncDecision =
   | { kind: 'push' }
   | { kind: 'conflict'; remoteTs: number };
 
-const K = { auto: 'sync.auto', lastTs: 'sync.lastTs', lastSha: 'sync.lastSha', lastWrite: 'sync.lastWrite' };
+const K = { auto: 'sync.auto', lastTs: 'sync.lastTs', lastSha: 'sync.lastSha', lastWrite: 'sync.lastWrite', pendingMerge: 'sync.pendingMerge' };
 
 async function get(key: string): Promise<string | null> {
   return (await Preferences.get({ key })).value;
@@ -74,6 +75,27 @@ export const SyncService = {
     const r = await LocalBackup.syncPush();
     await Preferences.set({ key: K.lastTs, value: String(r.time) });
     await Preferences.set({ key: K.lastSha, value: r.sha256 ?? '' });
+  },
+
+  /**
+   * Selesaikan KONFLIK tanpa membuang perubahan siapa pun: gabungkan vault
+   * remote ke lokal per-entri, lalu dorong hasil gabungan.
+   *
+   * Berbeda dari pull(), ini WAJIB dipanggil saat vault TERBUKA — merge butuh
+   * kunci aktif untuk membaca vault remote. Karena itu UI memanggilnya setelah
+   * unlock, bukan di layar kunci.
+   */
+  /** Tandai bahwa konflik menunggu digabung setelah vault dibuka. */
+  async markPendingMerge(): Promise<void> {
+    await Preferences.set({ key: K.pendingMerge, value: '1' });
+  },
+  async hasPendingMerge(): Promise<boolean> { return (await get(K.pendingMerge)) === '1'; },
+  async clearPendingMerge(): Promise<void> { await Preferences.remove({ key: K.pendingMerge }); },
+
+  async merge(): Promise<MergeReport> {
+    const report = await mergeRemoteIntoLocal();
+    await this.push();          // hasil gabungan jadi kebenaran baru di folder
+    return report;
   },
 
   /** Dipanggil saat vault terkunci (checkpoint aman): dorong perubahan lokal. */

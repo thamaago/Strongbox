@@ -14,6 +14,15 @@ import './theme.css';
 
 type View = 'loading' | 'langpick' | 'locked' | 'unlocked';
 
+/** Gabungkan perubahan dari perangkat lain bila ada konflik tertunda. */
+async function runPendingMerge(): Promise<void> {
+  try {
+    if (!(await SyncService.hasPendingMerge())) return;
+    await SyncService.merge();
+    await SyncService.clearPendingMerge();
+  } catch { /* biarkan penanda tetap ada — dicoba lagi saat pembukaan berikutnya */ }
+}
+
 export default function App() {
   const { t } = useT();
   const [view, setView] = useState<View>('loading');
@@ -38,6 +47,10 @@ export default function App() {
       // Jangan biarkan emisi 'terkunci' menutup pemilih bahasa pertama-buka —
       // pengguna belum memilih; unlock sungguhan tetap menang (u === true).
       setView((v) => (u ? 'unlocked' : v === 'langpick' ? v : 'locked'));
+      // Konflik sinkron digabung SETELAH unlock — merge per-entri butuh kunci
+      // aktif untuk membaca vault remote. Kegagalan tidak boleh menghalangi
+      // pemakaian app: penanda tetap ada agar dicoba lagi pembukaan berikutnya.
+      if (u) void runPendingMerge();
       if (!u) void SyncService.onLocked(); // checkpoint: dorong perubahan lokal ke folder sinkron
     });
     const offWarn = VaultService.onLockWarning(setLockDeadline);

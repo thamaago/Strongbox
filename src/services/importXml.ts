@@ -29,10 +29,19 @@ function hostOf(url: string): string | undefined {
 }
 
 export function parseImportXml(text: string): ImportXmlResult {
-  const doc = new DOMParser().parseFromString(text, 'application/xml');
-  if (doc.getElementsByTagName('parsererror').length > 0) {
-    return { groups: [], totalEntries: 0, skipped: 0 };
+  const empty: ImportXmlResult = { groups: [], totalEntries: 0, skipped: 0 };
+  // DOMParser punya DUA cara gagal: (a) mengembalikan dokumen berisi elemen
+  // <parsererror> (perilaku WebView/browser), atau (b) MELEMPAR exception pada
+  // XML tak tertutup (perilaku sebagian implementasi). Keduanya harus ditangani
+  // — tanpa try/catch, berkas rusak menggagalkan seluruh alur impor dengan
+  // pesan mentah alih-alih "tidak ada entri dikenali" (T-032, ditemukan uji).
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(text, 'application/xml');
+  } catch {
+    return empty;
   }
+  if (!doc || doc.getElementsByTagName('parsererror').length > 0) return empty;
   const groups: ParsedXmlGroup[] = [];
   let totalEntries = 0;
   let skipped = 0;

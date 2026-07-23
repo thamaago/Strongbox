@@ -16,13 +16,14 @@ import { importSpass, SpassError } from '../services/importSpass';
 import { LocalBackup } from '../services/localBackup';
 import { SyncService } from '../services/sync';
 import { VaultRepository } from '../services/VaultRepository';
+import { PasskeyRepository } from '../services/passkeyRepository';
 
 export const PREF_AUTOLOCK_MS = 'vault.autoLockMs';
 
 type SheetKind = null | 'autolock' | 'clipboard' | 'language';
 
-export function Settings({ onMsg, onManageGroups, onChangePw }: {
-  onMsg: (m: string) => void; onManageGroups: () => void; onChangePw: () => void;
+export function Settings({ onMsg, onManageGroups, onManagePasskeys, onChangePw }: {
+  onMsg: (m: string) => void; onManageGroups: () => void; onManagePasskeys: () => void; onChangePw: () => void;
 }) {
   const { t, lang, setLang } = useT();
   const [hasBio, setHasBio] = useState(false);
@@ -37,6 +38,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
   const [hasRec, setHasRec] = useState(false);
   const [recShown, setRecShown] = useState<string | null>(null);
   const [groupCount, setGroupCount] = useState(0);
+  const [passkeyCount, setPasskeyCount] = useState(0);
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [syncAuto, setSyncAuto] = useState(false);
   const [localAuto, setLocalAuto] = useState<{ configured: boolean; lastAuto: number }>({ configured: false, lastAuto: 0 });
@@ -61,6 +63,7 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
       setBstate(await VaultService.getBackupState());
       setHasRec(await VaultService.hasRecoveryKey());
       setGroupCount((await VaultRepository.listGroups()).length);
+      try { setPasskeyCount(await PasskeyRepository.count()); } catch { /* web dev / tabel belum ada */ }
       setSyncAuto(await SyncService.isAuto());
       try { setLocalAuto(await LocalBackup.autoStatus()); } catch { /* web dev */ }
     })();
@@ -344,6 +347,15 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
             <span className="chev"><Icon name="next" size={18} /></span>
           </div>
           <hr className="divider" />
+          <div className="entry" onClick={onManagePasskeys}>
+            <Tile icon="key" />
+            <div className="grow">
+              <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('passkeys.manage')}</div>
+              <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('passkeys.manageSub', { n: passkeyCount })}</div>
+            </div>
+            <span className="chev"><Icon name="next" size={18} /></span>
+          </div>
+          <hr className="divider" />
           {recShown ? (
             <div className="stack" style={{ gap: 12, padding: 16 }}>
               <div className="cred" style={{ fontSize: 16, wordBreak: 'break-all' }}>{recShown}</div>
@@ -476,7 +488,11 @@ export function Settings({ onMsg, onManageGroups, onChangePw }: {
             <span className="chev">{busy ? '…' : <Icon name="next" size={18} />}</span>
           </div>
           <input ref={csvInput} type="file"
-            accept=".csv,text/csv,.xml,application/xml,text/xml,.xhtml,application/xhtml+xml,text/plain"
+            /* `.spass` WAJIB ada di sini — tanpa itu berkas Samsung Pass ter-grey-out
+               di pemilih berkas dan fitur impornya mustahil dijangkau (T-030).
+               `application/octet-stream` disertakan karena Android sering tak
+               mengenali MIME `.spass` dan hanya mencocokkan lewat MIME. */
+            accept=".csv,text/csv,.xml,application/xml,text/xml,.xhtml,application/xhtml+xml,.spass,application/octet-stream,text/plain"
             style={{ display: 'none' }} onChange={onCsvPicked} />
         </Section>
         <p className="muted" style={{ margin: '-8px 4px 0', fontSize: 12 }}>{t('backup.note')}</p>

@@ -65,11 +65,21 @@ export const VaultRepository = {
     await Db.run('UPDATE groups SET title=?, updated_at=? WHERE id=?', [title, now(), id]);
     void SyncState.touch();
   },
+  /** Catat nisan agar penghapusan menyebar saat sinkron (lihat migrasi v4). */
+  async tombstone(table: 'deleted_entries' | 'deleted_groups', ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const ts = now();
+    for (const id of ids) {
+      await Db.run(`INSERT OR REPLACE INTO ${table}(id, deleted_at) VALUES(?,?)`, [id, ts]);
+    }
+  },
+
   /** Hapus grup setelah memindahkan kredensialnya ke grup tujuan (tanpa kehilangan data). */
   async deleteGroup(id: string, reassignToId: string): Promise<void> {
     if (id === reassignToId) return;
     await Db.run('UPDATE entries SET group_id=?, updated_at=? WHERE group_id=?', [reassignToId, now(), id]);
     await Db.run('DELETE FROM groups WHERE id=?', [id]);
+    await this.tombstone('deleted_groups', [id]);
     void SyncState.touch();
   },
 
@@ -97,6 +107,7 @@ export const VaultRepository = {
     if (!ids.length) return;
     const marks = ids.map(() => '?').join(',');
     await Db.run(`DELETE FROM entries WHERE id IN (${marks})`, ids);
+    await this.tombstone('deleted_entries', ids);
     void SyncState.touch();
   },
   async search(term: string): Promise<Entry[]> {
@@ -130,6 +141,7 @@ export const VaultRepository = {
   },
 
   /** Buat/ubah entri + field-nya dalam satu transaksi logis. */
+  /** Menyimpan entri mencabut nisannya (mis. entri dipulihkan dari impor). */
   async saveEntry(input: {
     id?: string; groupId: string; title: string; domain?: string; packageName?: string;
     notes?: string;
@@ -150,11 +162,13 @@ export const VaultRepository = {
       await Db.run('INSERT INTO fields(id,entry_id,label,value,secret,position,kind) VALUES(?,?,?,?,?,?,?)',
         [uuid(), id, f.label, f.value, f.secret ? 1 : 0, pos++, f.kind ?? 'text']);
     }
+    await Db.run('DELETE FROM deleted_entries WHERE id=?', [id]);
     void SyncState.touch();
     return id;
   },
   async deleteEntry(id: string): Promise<void> {
     await Db.run('DELETE FROM entries WHERE id=?', [id]); // CASCADE menghapus fields
+    await this.tombstone('deleted_entries', [id]);
     void SyncState.touch();
   },
 

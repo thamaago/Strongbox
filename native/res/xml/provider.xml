@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Kapabilitas penyedia kredensial. Hanya PASSKEY (public-key) yang dideklarasikan:
+  pengisian sandi biasa sudah ditangani Autofill Service yang terpisah, dan
+  mendeklarasikan keduanya di sini akan membuat pilihan ganda membingungkan
+  di dialog sistem.
+-->
+<credential-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsSubtitle="@string/app_name">
+    <capabilities>
+        <capability name="android.credentials.TYPE_PUBLIC_KEY_CREDENTIAL" />
+    </capabilities>
+</credential-provider>

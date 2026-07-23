@@ -10,6 +10,9 @@ export interface SqlCipherPlugin {
   rekey(opts: { name?: string; oldPassword: string; newKeyHex: string }): Promise<{ ok: true }>;
   execute(opts: { sql: string; params?: unknown[] }): Promise<{ ok: true }>;
   query(opts: { sql: string; params?: unknown[] }): Promise<{ rows: SqlRow[] }>;
+  /** Lampirkan vault lain (kunci sama) sebagai skema kedua — utk merge sinkron. */
+  attach(opts: { path: string; alias?: string }): Promise<{ ok: true }>;
+  detach(opts: { alias?: string }): Promise<{ ok: true }>;
 }
 
 export const SqlCipher = registerPlugin<SqlCipherPlugin>('SqlCipher');
@@ -23,6 +26,8 @@ export const Db = {
     await this.ensureSchema();
   },
   async close() { await SqlCipher.close(); },
+  async attach(path: string, alias = 'remote') { await SqlCipher.attach({ path, alias }); },
+  async detach(alias = 'remote') { await SqlCipher.detach({ alias }); },
   async flush() { try { await SqlCipher.flush(); } catch { /* non-WAL: noop */ } },
   async rekey(oldPassword: string, newKeyHex: string) {
     await SqlCipher.rekey({ name: DB_NAME, oldPassword, newKeyHex });
@@ -75,6 +80,49 @@ export const Db = {
       // v3 → favorit (pin ke atas daftar).
       async () => {
         await this.run('ALTER TABLE entries ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0');
+      },
+      // v4 → NISAN (tombstone) untuk sinkron per-entri.
+      //
+      // Tanpa ini, merge tak bisa membedakan "entri belum pernah ada di sini"
+      // dari "entri sengaja DIHAPUS di sini" — penghapusan akan dibatalkan diam-
+      // diam oleh perangkat lain yang masih menyimpannya (entri zombie).
+      // Hanya ID + waktu hapus yang disimpan; TIDAK ada judul/rahasia, sehingga
+      // nisan tak membocorkan apa pun tentang isi entri yang dihapus.
+      async () => {
+        await this.run(`CREATE TABLE IF NOT EXISTS deleted_entries (
+          id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL)`);
+        await this.run(`CREATE TABLE IF NOT EXISTS deleted_groups (
+          id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL)`);
+      },
+      // v5 → PASSKEY (WebAuthn discoverable credentials).
+      //
+      // Kunci PRIVAT disimpan di kolom `private_key_pkcs8` — aman karena
+      // seluruh berkas DB terenkripsi SQLCipher dengan DEK. Ia TIDAK pernah
+      // keluar dari perangkat: sinkron memindahkan berkas terenkripsi, dan
+      // penandatanganan selalu terjadi lokal.
+      //
+      // `sign_count` wajib naik tiap assertion (deteksi kloning oleh RP).
+      // UNIQUE(rp_id, user_handle) menegakkan aturan WebAuthn: satu passkey
+      // per pasangan situs+akun — pendaftaran ulang MENIMPA, bukan menumpuk.
+      async () => {
+        await this.run(`CREATE TABLE IF NOT EXISTS passkeys (
+          id TEXT PRIMARY KEY,
+          credential_id TEXT NOT NULL UNIQUE,
+          rp_id TEXT NOT NULL,
+          rp_name TEXT,
+          user_handle TEXT NOT NULL,
+          user_name TEXT NOT NULL,
+          user_display_name TEXT,
+          private_key_pkcs8 TEXT NOT NULL,
+          public_key_cose TEXT NOT NULL,
+          sign_count INTEGER NOT NULL DEFAULT 0,
+          entry_id TEXT,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          FOREIGN KEY(entry_id) REFERENCES entries(id) ON DELETE SET NULL,
+          UNIQUE(rp_id, user_handle))`);
+        await this.run('CREATE INDEX IF NOT EXISTS idx_passkeys_rp ON passkeys(rp_id)');
+        await this.run(`CREATE TABLE IF NOT EXISTS deleted_passkeys (
+          id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL)`);
       },
     ];
     for (let v = cur; v < migrations.length; v++) {

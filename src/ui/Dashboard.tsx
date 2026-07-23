@@ -12,6 +12,10 @@ import { Settings } from './Settings';
 import { GroupsScreen } from './GroupsScreen';
 import { AuditScreen } from './AuditScreen';
 import { ChangePasswordScreen } from './ChangePasswordScreen';
+
+/** Berapa entri yang dirender ke DOM per tahap (lihat "RENDER BERTAHAP"). */
+const LIST_PAGE = 150;
+import { PasskeysScreen } from './PasskeysScreen';
 import { useT } from '../i18n/i18n';
 import { Icon, IconButton, Empty, IconName } from './kit';
 import { useBack } from './useBack';
@@ -22,7 +26,8 @@ type Sub =
   | { name: 'detail'; id: string }
   | { name: 'edit'; id?: string }
   | { name: 'groups' }
-  | { name: 'changePw' };
+  | { name: 'changePw' }
+  | { name: 'passkeys' };
 
 export function Dashboard({ onLock }: { onLock: () => void }) {
   const { t } = useT();
@@ -139,7 +144,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
     if (sel) { exitSel(); return true; }
     if (sub) {
       if (sub.name === 'edit') setSub(sub.id ? { name: 'detail', id: sub.id } : null);
-      else if (sub.name === 'groups' || sub.name === 'changePw') closeSub('settings');
+      else if (sub.name === 'groups' || sub.name === 'changePw' || sub.name === 'passkeys') closeSub('settings');
       else closeSub(); // detail → daftar
       if (sub.name === 'edit' && !sub.id) void reload();
       return true;
@@ -160,6 +165,26 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
 
   const favorites = useMemo(() => entries.filter((e) => e.favorite).slice(0, 4), [entries]);
 
+  // ═════ RENDER BERTAHAP (hemat memori WebView) ═════
+  // Vault besar (ribuan entri) sebelumnya dirender SEKALIGUS ke DOM. Data entri
+  // sendiri kecil, tapi ribuan node DOM + handler-nya membengkakkan memori
+  // WebView dan bikin scroll tersendat. Kini hanya LIST_PAGE entri pertama yang
+  // masuk DOM; sisanya menyusul otomatis saat pengguna menggulir mendekati ujung.
+  // Murni soal berapa banyak yang di-DOM — hasil filter/pencarian tidak berubah.
+  const [shown, setShown] = useState(LIST_PAGE);
+  useEffect(() => { setShown(LIST_PAGE); }, [q, activeGroup, entries.length]);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = moreRef.current;
+    if (!el || filtered.length <= shown) return;
+    const io = new IntersectionObserver(
+      (ents) => { if (ents.some((x) => x.isIntersecting)) setShown((n) => n + LIST_PAGE); },
+      { rootMargin: '400px' }, // muat lebih awal agar tak terasa menunggu
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [filtered.length, shown]);
+
   // ═════ SUB-LAYAR (layar penuh, tab bar tersembunyi) ═════
   if (sub?.name === 'groups')
     return <GroupsScreen onBack={() => closeSub('settings')} onMsg={flash} />;
@@ -167,6 +192,9 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
   if (sub?.name === 'changePw')
     return <ChangePasswordScreen onBack={() => closeSub('settings')}
       onDone={(msg) => { flash(msg); closeSub('settings'); }} />;
+
+  if (sub?.name === 'passkeys')
+    return <PasskeysScreen onBack={() => closeSub('settings')} onMsg={flash} />;
 
   if (sub?.name === 'edit' || sub?.name === 'detail') {
     const s = sub;
@@ -292,7 +320,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
                 <Empty icon={q ? 'search' : 'lock'}
                   title={q ? t('dash.emptySearch') : t('dash.empty')}
                   hint={q ? undefined : t('dash.emptyHint')} />
-              ) : filtered.map((e, i) => (
+              ) : filtered.slice(0, shown).map((e, i) => (
                 <div key={e.id}>
                   {i > 0 && <hr className="divider" />}
                   <div className={`entry ${sel?.has(e.id) ? 'selected' : ''}`}
@@ -320,6 +348,11 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
                   </div>
                 </div>
               ))}
+              {filtered.length > shown && (
+                // Sentinel tak terlihat: memicu pemuatan tahap berikutnya saat
+                // tergulir mendekat. Tanpa teks → tak perlu key i18n baru.
+                <div ref={moreRef} style={{ height: 1 }} aria-hidden="true" />
+              )}
             </div>
           </div>
 
@@ -366,6 +399,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
       {tab === 'settings' && (
         <Settings onMsg={flash}
           onManageGroups={() => setSub({ name: 'groups' })}
+          onManagePasskeys={() => setSub({ name: 'passkeys' })}
           onChangePw={() => setSub({ name: 'changePw' })} />
       )}
 
