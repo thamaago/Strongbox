@@ -1,3 +1,58 @@
+## CP-033 — 2026-07-22 — Autofill: perbaiki tawaran simpan & deteksi field (T-050)
+- Wilayah: native-android (StrongboxAutofillService.kt).
+- Pemicu: laporan pengguna — autofill tak muncul saat isi username & tak
+  menawarkan simpan akun baru (dibanding Samsung Pass/LastPass).
+- Diagnosa: dua akar terpisah.
+  (A) BUKAN bug — Autofill klasik harus DIAKTIFKAN manual di Setelan → Sistem →
+      Layanan isi otomatis. Ini jalur berbeda dari Credential Provider passkey.
+  (B) BUG — SaveInfo selalu USERNAME|PASSWORD → OS hanya memicu save bila kedua
+      field ada; form username-saja / login dua-langkah tak pernah menawarkan
+      simpan. Heuristik deteksi field juga sempit.
+- Perbaikan (B): tipe SaveInfo diturunkan dari field yg terdeteksi +
+  FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE utk login dua-layar; heuristik diperluas
+  (phone/username/account + varian ID + AUTOFILL_TYPE_TEXT). Nol perubahan
+  jalur anti-phishing (resolveMatchKey/DAL tetap).
+- VERIFIKASI: keseimbangan brace/paren OK · simbol via import lama · tsc exit 0 ·
+  119 lolos/1 skip. Kotlin TIDAK dikompilasi di sandbox — CI gerbang sesungguhnya.
+- Titik rollback: `strongbox-CP-033-2026-07-22.zip`. Sebelumnya: CP-032.
+- Risiko rollback: kembali ke save-hanya-jika-dua-field. Aman.
+- Status: MENUNGGU KONFIRMASI CI + uji perangkat
+
+## CP-032 — 2026-07-22 — Kunci kompatibilitas impor iCloud Keychain (T-049)
+- Wilayah tersentuh: tes (importCsv.test.ts), antarmuka (i18n subtitle impor),
+  docs (README). NOL perubahan kode parser.
+- Pemicu: pertanyaan pengguna soal data dari iPhone.
+- Temuan: ekspor "Passwords" Apple (header Title/URL/Username/Password/Notes/
+  OTPAuth) sudah ter-parse benar oleh jalur generik importCsv yang ada — termasuk
+  OTPAuth→TOTP & pembedaan multi-akun via username. Tak perlu perbaikan.
+- Perubahan: uji Apple dijadikan PERMANEN (cegah regresi bila parser diubah);
+  'Apple' ditambahkan ke subtitle impor 6 bahasa (parity 335×6 terjaga) & README.
+- VERIFIKASI: tsc exit 0 · 119 lolos/1 skip (8 berkas) · i18n parity OK.
+- Batas jujur: diuji thd FORMAT ekspor Apple terdokumentasi, bukan file asli
+  perangkat; Apple bisa ubah kolom antar versi iOS. Hanya CSV — file backup
+  iCloud/Finder & blob Keychain terenkripsi di luar jangkauan (tak ada app iOS).
+- Titik rollback: `strongbox-CP-032-2026-07-22.zip`. Sebelumnya: CP-031.
+- Risiko rollback: hanya membuang 1 uji + label dokumentasi; nol dampak fungsi.
+- Status: AMAN
+
+## CP-031 — 2026-07-22 — Daftar: tampilkan username (bukan domain) utk bedakan akun (T-048)
+- Wilayah tersentuh: data-vault (VaultRepository.ts), antarmuka (Dashboard.tsx),
+  tes (tests/entryUsername.test.ts). Pemicu: permintaan pengguna.
+- Perubahan: baris kedua tiap entri kini menampilkan USERNAME, fallback ke domain
+  bila kosong — agar beberapa akun pada situs sama (mis. banyak Instagram) bisa
+  dibedakan saat memilih kredensial.
+- Keputusan desain penting: username diambil via subquery berkorelasi (satu query,
+  BUKAN N+1 — selaras dgn render bertahap CP-029), dan dikenali dari SIFAT field
+  (non-secret, bukan totp, position terkecil), BUKAN dari label 'Username' yang
+  bergantung bahasa. Ini menutup bug lintas-bahasa sebelum terjadi.
+- VERIFIKASI: tsc exit 0 · 118 lolos/1 skip (8 berkas, +4 uji sql.js nyata yang
+  menjalankan subquery persis, termasuk kasus label 'Nama pengguna').
+- CATATAN: perubahan murni TS/UI — gerbang sandbox penuh berlaku di sini
+  (berbeda dgn lapisan Kotlin). Tak ada caveat perangkat untuk fitur ini.
+- Titik rollback: `strongbox-CP-031-2026-07-22.zip`. Sebelumnya: CP-030.
+- Risiko rollback: baris kedua kembali menampilkan domain; nol dampak data. Aman.
+- Status: AMAN
+
 ## CP-030 — 2026-07-22 — Fix build CI: kelas induk CredentialProviderService (T-047)
 - Wilayah tersentuh: native-android (StrongboxCredentialProviderService.kt —
   SATU baris impor). Register: temuan.md, riwayat-versi.md.

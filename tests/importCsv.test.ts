@@ -85,4 +85,22 @@ describe('Deteksi .spass terenkripsi', () => {
   it('TIDAK salah menuduh teks pendek', () => {
     expect(looksLikeEncryptedSpass('AAAA')).toBe(false);
   });
+
+  it('Apple/iCloud Keychain: Title,URL,Username,Password,Notes,OTPAuth', () => {
+    // Header persis ekspor "Passwords" Apple (iOS/macOS). Header 'Title' (bukan
+    // 'name') → jatuh ke jalur generik, yang memang mengenali title+otpauth.
+    // Uji ini mengunci kompatibilitas iCloud agar tak regresi bila parser diubah.
+    const r = parseImportCsv(
+      'Title,URL,Username,Password,Notes,OTPAuth\n'
+      + 'Instagram,https://www.instagram.com,@andi,secret1,,\n'
+      + 'Instagram,https://instagram.com,@budi.kerja,secret2,akun kerja,otpauth://totp/x?secret=JBSWY3DPEHPK3PXP\n');
+    expect(r.items).toHaveLength(2);
+    expect(r.skipped).toBe(0);
+    // dua akun pada domain sama, terbedakan oleh username
+    expect(r.items.map((i) => i.username).sort()).toEqual(['@andi', '@budi.kerja']);
+    expect(r.items[0].domain).toBe('instagram.com');
+    const kerja = r.items.find((i) => i.username === '@budi.kerja')!;
+    expect(kerja.totp).toContain('otpauth://'); // OTPAuth → TOTP ikut pindah
+    expect(kerja.notes).toBe('akun kerja');
+  });
 });

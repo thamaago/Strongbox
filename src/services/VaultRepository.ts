@@ -13,6 +13,9 @@ export interface Group { id: string; title: string; icon?: string }
 export interface Entry {
   id: string; groupId: string; title: string;
   domain?: string; packageName?: string;
+  /** Username tampilan (field ber-label 'Username'), diambil di listEntries/search
+   *  untuk membedakan beberapa kredensial pada situs yang sama. Bisa undefined. */
+  username?: string;
   /** Catatan bebas terenkripsi (multiline). */
   notes?: string;
   favorite: boolean;
@@ -85,9 +88,16 @@ export const VaultRepository = {
 
   // ── entries ──
   async listEntries(groupId?: string): Promise<Entry[]> {
+    // Username = field non-rahasia pertama yang bukan TOTP (kriteria SIFAT, bukan
+    // label). Label bergantung bahasa saat entri dibuat ('Username',
+    // 'Benutzername', 'Nama pengguna', …), jadi mencocokkan label akan rapuh.
+    // Ini konsisten dgn cara EntryEditor mengenali username. Satu query, tanpa N+1.
+    const uname = `(SELECT f.value FROM fields f
+       WHERE f.entry_id = entries.id AND f.secret = 0 AND f.kind <> 'totp'
+       ORDER BY f.position LIMIT 1) AS username`;
     const rows = groupId
-      ? await Db.all('SELECT * FROM entries WHERE group_id=? ORDER BY favorite DESC, title', [groupId])
-      : await Db.all('SELECT * FROM entries ORDER BY favorite DESC, title');
+      ? await Db.all(`SELECT *, ${uname} FROM entries WHERE group_id=? ORDER BY favorite DESC, title`, [groupId])
+      : await Db.all(`SELECT *, ${uname} FROM entries ORDER BY favorite DESC, title`);
     return rows.map(mapEntry);
   },
   async setFavorite(id: string, fav: boolean): Promise<void> {
@@ -112,9 +122,13 @@ export const VaultRepository = {
   },
   async search(term: string): Promise<Entry[]> {
     const like = `%${term}%`;
+    const uname = `(SELECT f.value FROM fields f
+       WHERE f.entry_id = entries.id AND f.secret = 0 AND f.kind <> 'totp'
+       ORDER BY f.position LIMIT 1)`;
     const rows = await Db.all(
-      'SELECT * FROM entries WHERE title LIKE ? OR domain LIKE ? ORDER BY title LIMIT 100',
-      [like, like],
+      `SELECT *, ${uname} AS username FROM entries
+       WHERE title LIKE ? OR domain LIKE ? OR ${uname} LIKE ? ORDER BY title LIMIT 100`,
+      [like, like, like],
     );
     return rows.map(mapEntry);
   },
@@ -194,6 +208,7 @@ function mapEntry(r: SqlRow): Entry {
     id: String(r.id), groupId: String(r.group_id), title: String(r.title),
     domain: r.domain ? String(r.domain) : undefined,
     packageName: r.package_name ? String(r.package_name) : undefined,
+    username: r.username ? String(r.username) : undefined,
     notes: r.notes ? String(r.notes) : undefined,
     favorite: Number(r.favorite) === 1,
     createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),

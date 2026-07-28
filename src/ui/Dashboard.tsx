@@ -336,7 +336,9 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
                         {e.favorite && <span style={{ color: 'var(--brass)', display: 'inline-flex' }}><Icon name="star" size={13} /></span>}
                         <span>{e.title}</span>
                       </div>
-                      {e.domain && <div className="entry-sub">{e.domain}</div>}
+                      {(e.username || e.domain) && (
+                        <div className="entry-sub">{e.username || e.domain}</div>
+                      )}
                     </div>
                     {!sel && (
                       <button className="icon-btn" style={{ width: 40, height: 40 }}

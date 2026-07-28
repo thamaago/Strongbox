@@ -82,14 +82,23 @@ class StrongboxAutofillService : AutofillService() {
             .addDataset(datasetBuilder.build())
 
         // Tawarkan SIMPAN: minta OS memanggil onSaveRequest setelah form dikirim.
+        // PENTING (T-050): tipe data HARUS mencerminkan field yang benar-benar
+        // ada. Sebelumnya selalu USERNAME|PASSWORD, sehingga OS hanya memicu save
+        // bila KEDUA field ada — form username-saja / login dua-langkah (spt
+        // Instagram: username dulu, password di layar berikutnya) tak pernah
+        // menawarkan simpan. Kini tipe diturunkan dari field yang terdeteksi.
         val saveIds = listOfNotNull(parsed.usernameId, parsed.passwordId).toTypedArray()
         if (saveIds.isNotEmpty()) {
-            response.setSaveInfo(
-                SaveInfo.Builder(
-                    SaveInfo.SAVE_DATA_TYPE_USERNAME or SaveInfo.SAVE_DATA_TYPE_PASSWORD,
-                    saveIds,
-                ).build(),
-            )
+            var saveType = 0
+            if (parsed.usernameId != null) saveType = saveType or SaveInfo.SAVE_DATA_TYPE_USERNAME
+            if (parsed.passwordId != null) saveType = saveType or SaveInfo.SAVE_DATA_TYPE_PASSWORD
+            val saveBuilder = SaveInfo.Builder(saveType, saveIds)
+            // Login dua-layar: username & password berada di layar berbeda, jadi
+            // simpan baru relevan setelah view lama tak terlihat.
+            if (parsed.usernameId != null && parsed.passwordId == null) {
+                saveBuilder.setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
+            }
+            response.setSaveInfo(saveBuilder.build())
         }
 
         callback.onSuccess(response.build())
@@ -203,11 +212,23 @@ class StrongboxAutofillService : AutofillService() {
                     hints?.any { it == View.AUTOFILL_HINT_USERNAME ||
                                  it == View.AUTOFILL_HINT_EMAIL_ADDRESS } == true -> username = id
                     else -> {
-                        val hint = (node.hint ?: "") + " " + (node.idEntry ?: "")
-                        val h = hint.lowercase()
-                        if (password == null && h.contains("pass")) password = id
-                        else if (username == null && (h.contains("email") ||
-                                    h.contains("user") || h.contains("login"))) username = id
+                        // Cadangan untuk app tanpa autofillHints resmi (mis. Instagram).
+                        // Gabungkan semua petunjuk teks yang tersedia, termasuk
+                        // idEntry & hint, lalu cocokkan pola yang lebih luas.
+                        val raw = listOfNotNull(node.hint, node.idEntry,
+                            node.text?.toString()).joinToString(" ")
+                        val h = raw.lowercase()
+                        val isText = node.autofillType == View.AUTOFILL_TYPE_TEXT
+                        when {
+                            password == null && (h.contains("pass") || h.contains("sandi") ||
+                                h.contains("kata sandi")) -> password = id
+                            username == null && isText && (h.contains("email") ||
+                                h.contains("e-mail") || h.contains("user") ||
+                                h.contains("login") || h.contains("phone") ||
+                                h.contains("telepon") || h.contains("username") ||
+                                h.contains("nama pengguna") || h.contains("account") ||
+                                h.contains("akun")) -> username = id
+                        }
                     }
                 }
             }

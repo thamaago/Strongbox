@@ -5,6 +5,19 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+### Changed
+- **Impor CSV kini mencantumkan Apple/iCloud Keychain (T-049)**: ekspor
+  "Passwords" Apple (iOS/macOS) sudah kompatibel lewat jalur impor generik yang
+  ada — termasuk kode TOTP (OTPAuth) dan pembedaan beberapa akun pada situs sama
+  lewat username. Ditambahkan uji regresi permanen dan disebut di daftar sumber
+  impor. Catatan: hanya lewat file CSV; file backup iCloud/Finder tidak dibaca.
+- **Daftar kredensial menampilkan username, bukan domain (T-048)**: di bawah
+  nama kredensial kini tampil username akun (fallback ke domain bila entri tak
+  punya username). Tujuannya agar beberapa akun pada situs yang sama — misalnya
+  beberapa akun Instagram — bisa dibedakan sekilas saat memilih mana yang dipakai.
+  Username diambil dalam satu query (tanpa memperlambat vault besar) dan dikenali
+  dari sifat field, sehingga tetap benar di vault berbahasa apa pun.
+
 ### Added
 - **Passkey — sisi JS jembatan Credential Manager (T-034)**: ditambahkan
   `src/services/passkeyBridge.ts` (`window.strongboxPasskey.create/get`) dan boot
@@ -17,6 +30,14 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   perangkat.
 
 ### Fixed
+- **Autofill: tawaran simpan untuk form username-saja & login dua-langkah (T-050)**:
+  layanan autofill sebelumnya hanya meminta OS menyimpan bila field username DAN
+  password terdeteksi bersamaan, sehingga form yang meminta username lebih dulu
+  (mis. Instagram) tidak pernah menawarkan menyimpan akun baru ke Strongbox.
+  Tipe simpan kini mengikuti field yang benar-benar ada, plus penanganan login
+  dua-layar. Deteksi field juga diperluas untuk aplikasi tanpa petunjuk autofill
+  resmi. Catatan: autofill tetap harus diaktifkan sekali di Setelan sistem
+  Android (Layanan isi otomatis → Strongbox Vault).
 - **Build CI gagal: kelas induk Credential Provider salah (T-047)**:
   `StrongboxCredentialProviderService` mewarisi `CredentialProviderService` versi
   framework (`android.service.credentials`), padahal seluruh isinya ditulis untuk

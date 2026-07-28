@@ -75,7 +75,7 @@ strongbox/
 | Audit keamanan: sandi lemah, dipakai ulang, bocor | ✅ |
 | Catatan terenkripsi per-entri (multiline) | ✅ |
 | Kode 2FA (TOTP) bawaan: RFC 6238, live + countdown, salin kode | ✅ |
-| Impor CSV: Chrome/Edge, Bitwarden, LastPass, generik (+TOTP ikut) | ✅ |
+| Impor CSV: Chrome/Edge, Bitwarden, LastPass, Apple/iCloud Keychain, generik (+TOTP ikut) | ✅ |
 | Peringatan pra auto-lock (banner hitung mundur + "Tetap masuk") | ✅ |
 | Operasi massal: tekan-tahan → pilih banyak → pindah grup / hapus | ✅ |
 | Favorit: pin entri ke atas daftar (bintang di detail & daftar) | ✅ |
