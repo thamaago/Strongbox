@@ -19,6 +19,12 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   dari sifat field, sehingga tetap benar di vault berbahasa apa pun.
 
 ### Added
+- **Diagnostik autofill in-app (T-051, T-052)**: layar baru (Setelan → Diagnostik
+  autofill) untuk melacak masalah 'saran tak muncul'. Bisa mengaktifkan
+  perekaman, melihat catatan, lalu menyalinnya untuk dikirim. Catatan hanya
+  berisi metadata (bukan sandi, username, atau isi field), jadi aman disalin dan
+  dibagikan. Termasuk tombol satu-ketuk untuk menjadikan Strongbox layanan
+  isi-otomatis.
 - **Passkey — sisi JS jembatan Credential Manager (T-034)**: ditambahkan
   `src/services/passkeyBridge.ts` (`window.strongboxPasskey.create/get`) dan boot
   headless `?passkey` di `main.tsx`. Ini melengkapi rantai passkey yang sudah ada

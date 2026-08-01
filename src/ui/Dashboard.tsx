@@ -16,6 +16,7 @@ import { ChangePasswordScreen } from './ChangePasswordScreen';
 /** Berapa entri yang dirender ke DOM per tahap (lihat "RENDER BERTAHAP"). */
 const LIST_PAGE = 150;
 import { PasskeysScreen } from './PasskeysScreen';
+import { DiagnosticsScreen } from './DiagnosticsScreen';
 import { useT } from '../i18n/i18n';
 import { Icon, IconButton, Empty, IconName } from './kit';
 import { useBack } from './useBack';
@@ -27,7 +28,8 @@ type Sub =
   | { name: 'edit'; id?: string }
   | { name: 'groups' }
   | { name: 'changePw' }
-  | { name: 'passkeys' };
+  | { name: 'passkeys' }
+  | { name: 'diagnostics' };
 
 export function Dashboard({ onLock }: { onLock: () => void }) {
   const { t } = useT();
@@ -144,7 +146,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
     if (sel) { exitSel(); return true; }
     if (sub) {
       if (sub.name === 'edit') setSub(sub.id ? { name: 'detail', id: sub.id } : null);
-      else if (sub.name === 'groups' || sub.name === 'changePw' || sub.name === 'passkeys') closeSub('settings');
+      else if (sub.name === 'groups' || sub.name === 'changePw' || sub.name === 'passkeys' || sub.name === 'diagnostics') closeSub('settings');
       else closeSub(); // detail → daftar
       if (sub.name === 'edit' && !sub.id) void reload();
       return true;
@@ -195,6 +197,8 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
 
   if (sub?.name === 'passkeys')
     return <PasskeysScreen onBack={() => closeSub('settings')} onMsg={flash} />;
+  if (sub?.name === 'diagnostics')
+    return <DiagnosticsScreen onBack={() => closeSub('settings')} onMsg={flash} />;
 
   if (sub?.name === 'edit' || sub?.name === 'detail') {
     const s = sub;
@@ -402,6 +406,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
         <Settings onMsg={flash}
           onManageGroups={() => setSub({ name: 'groups' })}
           onManagePasskeys={() => setSub({ name: 'passkeys' })}
+          onDiagnostics={() => setSub({ name: 'diagnostics' })}
           onChangePw={() => setSub({ name: 'changePw' })} />
       )}
 

@@ -84,6 +84,18 @@
                 android:name="android.credentials.provider"
                 android:resource="@xml/provider" />
         </service>
+        <!-- Penerima diagnosa autofill (pemilik-perangkat via adb + token).
+             Metadata-only, mati default, auto-off 24 jam. Lihat AutofillDiagnostics.
+             exported=true HANYA agar `adb am broadcast` menjangkaunya; token yang
+             melindungi. Idealnya dikompilasi-keluar di rilis (T-051). -->
+        <receiver
+            android:name=".DiagnosticsReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.strongbox.vault.DIAG_ON" />
+                <action android:name="com.strongbox.vault.DIAG_OFF" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
 

@@ -43,16 +43,26 @@ class StrongboxAutofillService : AutofillService() {
         val requestingPackage = structure.activityComponent?.packageName
         val parsed = parseStructure(structure)
         val webDomain = parsed.webDomain   // non-null bila ini WebView/browser
+        AutofillDiagnostics.log(this, "fill",
+            "dipanggil pkg=${AutofillDiagnostics.redact(requestingPackage)} " +
+            "web=${AutofillDiagnostics.redact(webDomain)} " +
+            "userField=${AutofillDiagnostics.present(parsed.usernameId)} " +
+            "passField=${AutofillDiagnostics.present(parsed.passwordId)}")
 
         // (2) Tentukan identitas yang diizinkan untuk sumber ini.
         //     - Jika web: gunakan domain (eTLD+1) sebagai kunci pencocokan.
         //     - Jika app: gunakan package; verifikasi DAL bila entri menautkan domain.
         val matchKey = resolveMatchKey(requestingPackage, webDomain)
-            ?: return callback.onSuccess(null) // tak bisa diverifikasi → jangan tawarkan apa pun
+            ?: run {
+                AutofillDiagnostics.log(this, "fill", "TOLAK: sumber tak bisa diverifikasi (matchKey null)")
+                return callback.onSuccess(null) // tak bisa diverifikasi → jangan tawarkan apa pun
+            }
 
         if (parsed.usernameId == null && parsed.passwordId == null) {
+            AutofillDiagnostics.log(this, "fill", "TOLAK: tak ada field username/password terdeteksi")
             return callback.onSuccess(null)
         }
+        AutofillDiagnostics.log(this, "fill", "matchKey=${matchKey::class.simpleName} → bangun dataset terkunci")
 
         // (3) Bangun dataset yang DIKUNCI: butuh autentikasi sebelum mengisi.
         //     Kita TIDAK membaca DEK/nilai di sini — hanya menyiapkan UI terkunci.

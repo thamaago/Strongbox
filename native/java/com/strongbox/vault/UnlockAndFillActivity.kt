@@ -95,6 +95,8 @@ class UnlockAndFillActivity : FragmentActivity() {
                 if (seen.add(id)) out.add(readCred(db, id, ec.getString(1)))
             }
         }
+        AutofillDiagnostics.log(this, "match",
+            "type=$type val=${AutofillDiagnostics.redact(value)} cocokLangsung=${out.size}")
 
         // Aplikasi → web: tambahkan kredensial web hanya untuk domain yang
         // TERVERIFIKASI berasosiasi dgn paket via Digital Asset Links.
@@ -109,11 +111,14 @@ class UnlockAndFillActivity : FragmentActivity() {
                 }
             if (byDomain.isNotEmpty()) {
                 val ok = DigitalAssetLinksVerifier.filterAssociated(this, value, byDomain.keys)
+                AutofillDiagnostics.log(this, "match",
+                    "DAL: ${byDomain.size} domain diperiksa, ${ok.size} terverifikasi utk paket ini")
                 for (d in ok) byDomain[d]?.forEach { (id, title) ->
                     if (seen.add(id)) out.add(readCred(db, id, title))
                 }
             }
         }
+        AutofillDiagnostics.log(this, "match", "TOTAL kandidat dikembalikan=${out.size}")
         return out
     }
 

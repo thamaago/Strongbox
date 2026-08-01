@@ -22,6 +22,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(SqlCipherPlugin::class.java)
         registerPlugin(LocalBackupPlugin::class.java)
         registerPlugin(SetupPlugin::class.java)
+        registerPlugin(DiagnosticsPlugin::class.java)
         super.onCreate(savedInstanceState)
     }
 }

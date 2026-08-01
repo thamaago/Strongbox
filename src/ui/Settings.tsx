@@ -22,8 +22,8 @@ export const PREF_AUTOLOCK_MS = 'vault.autoLockMs';
 
 type SheetKind = null | 'autolock' | 'clipboard' | 'language';
 
-export function Settings({ onMsg, onManageGroups, onManagePasskeys, onChangePw }: {
-  onMsg: (m: string) => void; onManageGroups: () => void; onManagePasskeys: () => void; onChangePw: () => void;
+export function Settings({ onMsg, onManageGroups, onManagePasskeys, onChangePw, onDiagnostics }: {
+  onMsg: (m: string) => void; onManageGroups: () => void; onManagePasskeys: () => void; onChangePw: () => void; onDiagnostics: () => void;
 }) {
   const { t, lang, setLang } = useT();
   const [hasBio, setHasBio] = useState(false);
@@ -352,6 +352,15 @@ export function Settings({ onMsg, onManageGroups, onManagePasskeys, onChangePw }
             <div className="grow">
               <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('passkeys.manage')}</div>
               <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('passkeys.manageSub', { n: passkeyCount })}</div>
+            </div>
+            <span className="chev"><Icon name="next" size={18} /></span>
+          </div>
+          <hr className="divider" />
+          <div className="entry" onClick={onDiagnostics}>
+            <Tile icon="search" />
+            <div className="grow">
+              <div className="entry-title" style={{ fontSize: 15, fontWeight: 500 }}>{t('diag.title')}</div>
+              <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>{t('diag.settingsSub')}</div>
             </div>
             <span className="chev"><Icon name="next" size={18} /></span>
           </div>

@@ -1,3 +1,44 @@
+## CP-035 — 2026-07-22 — Diagnosa autofill: akses in-app (lihat/salin/bagikan) (T-052)
+- Wilayah: native-android (DiagnosticsPlugin + daftar di MainActivity),
+  antarmuka (diagnostics.ts, DiagnosticsScreen.tsx, wiring Dashboard/Settings,
+  i18n 14×6).
+- Pemicu: pengguna ingin log lebih mudah diakses & disalin utk dikirim analisa.
+- Perubahan: layar Diagnostik in-app (Setelan → Diagnostik autofill) — lihat log,
+  tombol Salin/Kosongkan, dan aktifkan autofill satu-ketuk (SetupPlugin). Tak
+  perlu adb lagi (jalur adb lama tetap ada).
+- Keamanan (penting): log tetap HANYA metadata (redact/present). Walau kini
+  mudah keluar dari sandbox (disalin/dibagikan), nol rahasia yang bisa bocor.
+  Ditegaskan: salin via ClipboardSvc TANPA secret-flag (memang bukan sandi).
+- VERIFIKASI: tsc exit 0 · 119 lolos/1 skip · i18n parity 350×6 · struktural
+  Kotlin OK (DiagnosticsPlugin, MainActivity).
+- BELUM TERVERIFIKASI: Kotlin tak dikompilasi di sandbox — CI gerbang nyata.
+  (Catatan: masih menumpuk dgn T-047/T-050/T-051 yang juga menunggu CI hijau.)
+- Titik rollback: `strongbox-CP-035-2026-07-22.zip`. Sebelumnya: CP-034.
+- Risiko rollback: membuang layar diagnostik in-app; nol dampak fitur inti. Aman.
+- Status: MENUNGGU KONFIRMASI CI
+
+## CP-034 — 2026-07-22 — Pencatat diagnosa autofill terkontrol (T-051)
+- Wilayah: native-android (3 berkas baru + instrumentasi 2 berkas + manifest).
+- Pemicu: permintaan pengguna — logger khusus utk melacak 'autofill tak muncul',
+  yang hanya bisa diakses dengan cara tertentu.
+- Desain (aman utk manajer sandi):
+  • MATI default; aktif hanya via adb broadcast ber-TOKEN (DiagnosticsReceiver).
+  • Tulis ke penyimpanan PRIVAT aplikasi (filesDir/diag), BUKAN Logcat → tak
+    terbaca aplikasi lain / alat logcat.
+  • HANYA metadata (redact=panjang+sidik, present=ada/tidak). TAK PERNAH
+    username/password/isi field/domain penuh/judul.
+  • Auto-off 24 jam, batas 64 KB, hapus jejak saat dimatikan.
+- Titik log menjawab langsung keluhan: apakah service DIPANGGIL, field terdeteksi,
+  matchKey apa, dan berapa kandidat cocok (langsung/DAL/total).
+- VERIFIKASI: brace/paren OK di 5 berkas · manifest XML valid · audit grep: nol
+  nilai mentah ke log (redact/present dipaksa) · tsc + 119 uji hijau.
+- BELUM TERVERIFIKASI: Kotlin tak dikompilasi di sandbox — CI gerbang nyata.
+- CATATAN RILIS (T-051): idealnya dikompilasi-keluar via BuildConfig.DEBUG
+  sebelum Play Store. Aman sekarang, tapi jadikan follow-up.
+- Titik rollback: `strongbox-CP-034-2026-07-22.zip`. Sebelumnya: CP-033.
+- Risiko rollback: membuang alat diagnosa; nol dampak fitur. Aman.
+- Status: MENUNGGU KONFIRMASI CI
+
 ## CP-033 — 2026-07-22 — Autofill: perbaiki tawaran simpan & deteksi field (T-050)
 - Wilayah: native-android (StrongboxAutofillService.kt).
 - Pemicu: laporan pengguna — autofill tak muncul saat isi username & tak
