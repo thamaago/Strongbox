@@ -36,6 +36,15 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   perangkat.
 
 ### Fixed
+- **Autofill: logika deteksi field kini teruji (T-054)**: logika penentu kolom
+  username/password dipisahkan menjadi unit mandiri sehingga bisa diuji otomatis,
+  dan pengujian unit ditambahkan ke pipeline CI. Ini mengunci perbaikan deteksi
+  agar tidak diam-diam rusak lagi. Tanpa perubahan perilaku.
+- **Autofill: deteksi field jauh lebih andal (T-053)**: banyak aplikasi (mis.
+  Instagram) tidak memasang petunjuk autofill resmi, sehingga Strongbox tidak
+  mengenali kolom username/password dan tak menawarkan apa pun. Deteksi kini
+  membaca tipe input dan atribut form (inputType/htmlInfo) yang hampir selalu
+  tersedia, bukan hanya petunjuk resmi. Ditemukan lewat log diagnostik nyata.
 - **Autofill: tawaran simpan untuk form username-saja & login dua-langkah (T-050)**:
   layanan autofill sebelumnya hanya meminta OS menyimpan bila field username DAN
   password terdeteksi bersamaan, sehingga form yang meminta username lebih dulu

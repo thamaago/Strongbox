@@ -213,33 +213,55 @@ class StrongboxAutofillService : AutofillService() {
 
         fun visit(node: AssistStructure.ViewNode) {
             node.webDomain?.takeIf { it.isNotBlank() }?.let { domain = it }
-            val hints = node.autofillHints
             val id = node.autofillId
             if (id != null) {
-                // Prioritaskan autofillHints resmi; baru heuristik sebagai cadangan.
-                when {
-                    hints?.any { it == View.AUTOFILL_HINT_PASSWORD } == true -> password = id
-                    hints?.any { it == View.AUTOFILL_HINT_USERNAME ||
-                                 it == View.AUTOFILL_HINT_EMAIL_ADDRESS } == true -> username = id
-                    else -> {
-                        // Cadangan untuk app tanpa autofillHints resmi (mis. Instagram).
-                        // Gabungkan semua petunjuk teks yang tersedia, termasuk
-                        // idEntry & hint, lalu cocokkan pola yang lebih luas.
-                        val raw = listOfNotNull(node.hint, node.idEntry,
-                            node.text?.toString()).joinToString(" ")
-                        val h = raw.lowercase()
-                        val isText = node.autofillType == View.AUTOFILL_TYPE_TEXT
-                        when {
-                            password == null && (h.contains("pass") || h.contains("sandi") ||
-                                h.contains("kata sandi")) -> password = id
-                            username == null && isText && (h.contains("email") ||
-                                h.contains("e-mail") || h.contains("user") ||
-                                h.contains("login") || h.contains("phone") ||
-                                h.contains("telepon") || h.contains("username") ||
-                                h.contains("nama pengguna") || h.contains("account") ||
-                                h.contains("akun")) -> username = id
-                        }
-                    }
+                val hints = node.autofillHints
+                // Kumpulkan SEMUA sinyal Android, bukan hanya hint. inputType &
+                // htmlInfo hampir selalu diset oleh aplikasi/web nyata meski hint
+                // resmi tidak ada — inilah yang sebelumnya terlewat (T-053).
+                val it0 = node.inputType
+                val cls = it0 and android.text.InputType.TYPE_MASK_CLASS
+                val varn = it0 and android.text.InputType.TYPE_MASK_VARIATION
+                val isTextField = node.autofillType == View.AUTOFILL_TYPE_TEXT
+                val isPasswordType =
+                    (cls == android.text.InputType.TYPE_CLASS_TEXT &&
+                        (varn == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                         varn == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                         varn == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+                val isEmailType =
+                    varn == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                    varn == android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+
+                // htmlInfo utk WebView: type/name/autocomplete.
+                val html = node.htmlInfo
+                val htmlAttrs = html?.attributes?.joinToString(" ") { "${it.first}=${it.second}" }?.lowercase() ?: ""
+                val htmlIsPassword = html?.tag == "input" && htmlAttrs.contains("type=password")
+                val htmlIsUserish = htmlAttrs.contains("autocomplete=username") ||
+                    htmlAttrs.contains("autocomplete=email") ||
+                    htmlAttrs.contains("type=email") ||
+                    (html?.tag == "input" && (htmlAttrs.contains("name=user") ||
+                        htmlAttrs.contains("name=email") || htmlAttrs.contains("name=login")))
+
+                val raw = listOfNotNull(node.hint, node.idEntry, node.contentDescription?.toString())
+                    .joinToString(" ").lowercase()
+
+                // Keputusan didelegasikan ke FieldClassifier (logika murni & teruji).
+                val role = FieldClassifier.classify(FieldClassifier.Signals(
+                    isTextField = isTextField,
+                    hasUsernameHint = hints?.any {
+                        it == View.AUTOFILL_HINT_USERNAME || it == View.AUTOFILL_HINT_EMAIL_ADDRESS
+                    } == true,
+                    hasPasswordHint = hints?.any { it == View.AUTOFILL_HINT_PASSWORD } == true,
+                    isPasswordInputType = isPasswordType,
+                    isEmailInputType = isEmailType,
+                    htmlIsPassword = htmlIsPassword,
+                    htmlIsUserish = htmlIsUserish,
+                    text = raw,
+                ))
+                when (role) {
+                    FieldClassifier.Role.PASSWORD -> password = password ?: id
+                    FieldClassifier.Role.USERNAME -> username = username ?: id
+                    FieldClassifier.Role.NONE -> {}
                 }
             }
             for (i in 0 until node.childCount) visit(node.getChildAt(i))
@@ -247,6 +269,15 @@ class StrongboxAutofillService : AutofillService() {
         for (i in 0 until structure.windowNodeCount) {
             visit(structure.getWindowNodeAt(i).rootViewNode)
         }
+        // Heuristik penyelamat: form login dua-langkah sering hanya menampilkan
+        // SATU field teks (username dulu). Jika kita menemukan password tapi tak
+        // menemukan username, atau sebaliknya, itu tetap sah — build sudah pakai
+        // listOfNotNull. Tak ada aksi tambahan di sini; cukup catat hasilnya.
+        AutofillDiagnostics.log(
+            this@StrongboxAutofillService, "parse",
+            "user=${AutofillDiagnostics.present(username)} pass=${AutofillDiagnostics.present(password)} " +
+            "web=${AutofillDiagnostics.present(domain)}",
+        )
         return Parsed(username, password, domain)
     }
 

@@ -96,6 +96,10 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
+          # Gate uji native (Phase 2): konsisten dgn build-apk.yml. Jalur cadangan
+          # ini tetap menghasilkan APK yang dipakai untuk uji perangkat, jadi
+          # kegagalan unit test native pun layak menghentikannya.
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace
           ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK

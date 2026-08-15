@@ -87,6 +87,17 @@ jobs:
             exit 1
           }
 
+      - name: Android unit tests (release variant) — GATE RILIS
+        # Phase 2: AAB TIDAK boleh diproduksi bila unit test native gagal.
+        # testReleaseUnitTest menguji varian yang benar-benar dirilis (bukan
+        # debug), berjalan di JVM (R8/minify tak berlaku untuk unit test).
+        # Ditempatkan SEBELUM decode keystore & bundleRelease → jika test gagal,
+        # pipeline berhenti sebelum menyentuh material penandatanganan.
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew testReleaseUnitTest --no-daemon --stacktrace
+
       - name: Decode keystore
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}

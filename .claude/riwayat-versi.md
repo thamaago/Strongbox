@@ -1,3 +1,72 @@
+## CP-038 — 2026-08-02 — CI release gate hardening (T-055, hanya workflow)
+- Wilayah: rilis-ci — HANYA .github/workflows/. NOL perubahan source produksi
+  (Kotlin/TS/crypto/SQLCipher/autofill/passkey/skema DB tak disentuh).
+- Tujuan: AAB rilis tak boleh diproduksi bila unit test native gagal.
+- Perubahan:
+  • release-aab.yml: + step "Android unit tests (release variant) — GATE RILIS"
+    (`./gradlew testReleaseUnitTest`) SEBELUM decode keystore & bundleRelease.
+  • build-apk-legacy.yml: + `testDebugUnitTest` sebelum assembleDebug (jalur
+    cadangan uji-perangkat tetap aktif → layak diberi gate yang konsisten).
+  • build-apk.yml: TIDAK diubah (sudah punya testDebugUnitTest; varian debug
+    cocok utk build debug-nya).
+- Debug vs Release verification: build-apk.yml membangun assembleDebug →
+  testDebugUnitTest (varian debug). release-aab.yml membangun bundleRelease →
+  testReleaseUnitTest (varian yang benar-benar dirilis). Unit test JVM tak
+  terpengaruh R8/minify.
+- Legacy: BUKAN obsolete (dipicu manual utk APK uji-perangkat Cap6/SDK34, eksplisit
+  bukan jalur Play). Tak dihapus; diberi gate. Rekomendasi: pensiunkan bila jalur
+  Cap8 sudah device-verified.
+- VERIFIKASI LOKAL: YAML valid ×3; nol secret dicetak; task test valid (config
+  Gradle ada). testReleaseUnitTest TAK dijalankan lokal (tanpa Android SDK/Gradle
+  di sandbox — dl.google.com diblokir). Uji yang dijalankannya (FieldClassifier)
+  sudah terbukti lolos via kotlinc (Phase-1).
+- GITHUB EXECUTION: NOT RUN — butuh eksekusi GitHub Actions sisi repo.
+- Titik rollback: `strongbox-CP-038-2026-08-02.zip`. Sebelumnya: CP-037.
+- Risiko rollback: kembali ke rilis tanpa gate native; nol dampak fungsi app.
+- Status: WORKFLOW PREPARED — actual GitHub execution pending.
+
+## CP-037 — 2026-08-02 — Autofill: ekstrak deteksi field jadi logika teruji (T-054)
+- Wilayah: native-android (FieldClassifier.kt baru + delegasi di
+  StrongboxAutofillService + FieldClassifierTest.kt + strongbox.gradle +
+  build-apk.yml). Cermin TS: tests/fieldClassifier.logic.test.ts.
+- Pemicu: 'perbaiki autofill'. Perbaikan akar (T-053) sudah menargetkan
+  inputType/htmlInfo tapi belum terbukti & belum punya uji.
+- Keputusan JUJUR: daripada menumpuk kode native buta lagi, memindahkan
+  KEPERCAYAAN — ekstrak logika keputusan ke unit murni yang BISA diuji.
+- Perubahan: FieldClassifier (murni) memutuskan USERNAME/PASSWORD/NONE dari
+  sinyal; parseStructure hanya baca node → delegasi. Nol perubahan perilaku
+  vs T-053, hanya struktur agar teruji.
+- Bukti nyata: 8 uji logika (cermin TS) LOLOS di sandbox — termasuk kasus
+  Instagram. Total 127 uji. + FieldClassifierTest.kt & langkah CI
+  `testDebugUnitTest` agar Kotlin diuji di gerbang sesungguhnya.
+- BELUM TERVERIFIKASI: Kotlin tetap tak dikompilasi/dijalankan di sandbox.
+  Tapi kini CI akan MENJALANKAN uji-nya (bukan hanya assemble) → verifikasi
+  Kotlin nyata pertama kali utk logika ini.
+- Menumpuk: masih ada 5 perubahan native menunggu CI hijau (T-047/50/51/52/53).
+- Titik rollback: `strongbox-CP-037-2026-08-02.zip`. Sebelumnya: CP-036.
+- Risiko rollback: kembali ke deteksi tak-teruji; aman secara data.
+- Status: MENUNGGU KONFIRMASI CI (kini termasuk uji unit Kotlin)
+
+## CP-036 — 2026-07-23 — Autofill: deteksi field via inputType/htmlInfo (T-053)
+- Wilayah: native-android (StrongboxAutofillService.parseStructure).
+- Pemicu: LOG DIAGNOSTIK dari pengguna — bukti pertama berbasis data nyata.
+- Bukti: ~19 panggilan onFillRequest, hampir semua userField=tidak passField=tidak.
+  Service DIPANGGIL benar; masalahnya murni DETEKSI FIELD. Dugaan package_name/
+  DAL (T-050 arah investigasi) terbantah — alur tak pernah sampai pencocokan.
+- Akar: parseStructure hanya baca autofillHints + tebak teks. Aplikasi nyata
+  (Instagram dll) sering tak set hint tapi SELALU set inputType/htmlInfo — yang
+  diabaikan total. Itu sebab hampir semua form gagal.
+- Perbaikan: deteksi ditulis ulang — inputType (varian PASSWORD/EMAIL/WEB) &
+  htmlInfo (type=password, autocomplete, name) jadi sinyal utama; teks jadi
+  cadangan. Log [parse] ditambah utk verifikasi lanjutan di perangkat.
+- Tak menyentuh anti-phishing: resolveMatchKey + DAL utuh.
+- VERIFIKASI: struktural brace/paren OK · simbol fully-qualified (tanpa import
+  baru) · tsc exit 0 · 119 uji. Kotlin TAK dikompilasi di sandbox → CI gerbang.
+- Titik rollback: `strongbox-CP-036-2026-07-23.zip`. Sebelumnya: CP-035.
+- Risiko rollback: kembali ke deteksi lemah (autofill nyaris tak jalan). Jangan
+  di-rollback.
+- Status: MENUNGGU KONFIRMASI CI + verifikasi log perangkat
+
 ## CP-035 — 2026-07-22 — Diagnosa autofill: akses in-app (lihat/salin/bagikan) (T-052)
 - Wilayah: native-android (DiagnosticsPlugin + daftar di MainActivity),
   antarmuka (diagnostics.ts, DiagnosticsScreen.tsx, wiring Dashboard/Settings,
