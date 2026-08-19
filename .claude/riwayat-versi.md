@@ -1,3 +1,56 @@
+## CP-041 — 2026-08-02 — Spec desain backup efisien (dedup + VACUUM) — dokumen saja
+- Wilayah: docs/ — HANYA dokumentasi. NOL perubahan kode/perilaku.
+- Isi: docs/DESAIN-backup-efisien.md — desain teknis efisien untuk menghentikan
+  penumpukan backup:
+  • A. Dedup skip-if-unchanged (kunci = sha256(app.db)+salt+wrapPw+kdf; hindari
+    upload SAF identik; memakai sha256File yang sudah ada; menetralkan gejala T-058).
+  • B. Kompaksi VACUUM (B2 in-place terjamin terenkripsi default; B1 VACUUM INTO
+    hanya setelah device-verify output terenkripsi — PERINGATAN plaintext).
+  • C. Retensi bertingkat GFS (pelengkap).
+  • Testability via unit murni BackupPolicy (pola FieldClassifier) + rencana uji
+    + kompatibilitas format (.strongbox tak berubah).
+- Berbasis riset praktik KeePass (backup-on-change, GFS) + inspeksi kode aktual.
+- Titik rollback: `strongbox-CP-041-2026-08-02.zip`. Sebelumnya: CP-040.
+- Status: SPEC — menunggu urutan penerapan (bug restore → CI hijau → implement).
+
+## CP-040 — 2026-08-02 — Instrumentasi diagnostik jalur restore/folder (T-058)
+- Wilayah: native-android (MainActivity, LocalBackupPlugin) — logging saja.
+- Pemicu: pengguna pilih (B) — konfirmasi bug restore dgn bukti dulu.
+- Ditambahkan (metadata-saja, via logger yang ada):
+  • [boot] recreated=<bool> → deteksi process-death saat picker (login-ulang).
+  • [folder] masuk onFolderPicked → pilih-folder = aktifkan backup, BUKAN restore.
+  • [backup] ukuran app.db ditulis (kecil=kosong) + jumlah berkas dihapus rotasi.
+  • [restore] syncPull: SYNC_FILE ada/tidak + ukuran dipulihkan.
+- TIDAK menyentuh logika restore/backup — hanya menambah baris log. Nol rahasia
+  (redact/present tak perlu; hanya ukuran/boolean/nama berkas).
+- VERIFIKASI: struktural brace/paren OK (2 berkas) · tsc exit 0 · 127 uji.
+- BELUM TERVERIFIKASI: Kotlin tak dikompilasi di sandbox → menambah tumpukan
+  native yg menunggu CI (T-047/50/51/52/53/54 + T-056 + T-058). Logging = risiko
+  rendah, tapi CI tetap gerbang.
+- Titik rollback: `strongbox-CP-040-2026-08-02.zip`. Sebelumnya: CP-039.
+- Risiko rollback: hilang instrumentasi; nol dampak fungsi.
+- Status: MENUNGGU CI + pembacaan log perangkat.
+
+## CP-039 — 2026-08-02 — Fix P0: crash "app keluar" saat restore (T-056)
+- Wilayah: kripto-vault/data-vault (VaultService.restoreFromSync — TS).
+- Pemicu: laporan pengguna — app keluar/crash saat restore data.
+- Akar (dari kode): restore menimpa app.db saat koneksi SQLCipher masih terbuka
+  → abort SQLite native (SIGABRT) tak tertangkap try/catch → proses mati.
+- Fix: closeDatabase() SEBELUM syncPull menimpa; try/finally → selalu terkunci
+  pasca operasi (unlock berikutnya membuka DB yang benar). Pola sama dgn
+  unlockWithRecovery. Pure TS.
+- VERIFIKASI: tsc exit 0 · 127 lolos/1 skip. TIDAK device-confirmed — crash-nya
+  native, jadi bukti hilangnya butuh logcat/perangkat. Fix ini benar secara
+  higiene DB apa pun penyebab pastinya (correct-regardless).
+- CATATAN keyakinan: `tmp` sedirektori dgn `dbFile` → renameTo biasanya sukses
+  (fallback copyTo in-place jarang), jadi keyakinan "swap-file = penyebab" SEDANG,
+  bukan tinggi. Bukti definitif = logcat saat crash.
+- Terkait: T-057 (importLocal risiko laten sama; belum diperbaiki — terkendala
+  picker-cancel; butuh fix native/picker-aware).
+- Titik rollback: `strongbox-CP-039-2026-08-02.zip`. Sebelumnya: CP-038.
+- Risiko rollback: kembali ke overwrite-saat-terbuka (crash muncul lagi).
+- Status: DIPERBAIKI (kode) — menunggu konfirmasi perangkat/logcat.
+
 ## CP-038 — 2026-08-02 — CI release gate hardening (T-055, hanya workflow)
 - Wilayah: rilis-ci — HANYA .github/workflows/. NOL perubahan source produksi
   (Kotlin/TS/crypto/SQLCipher/autofill/passkey/skema DB tak disentuh).

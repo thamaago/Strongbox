@@ -36,6 +36,11 @@ versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
   perangkat.
 
 ### Fixed
+- **Crash saat restore data (T-056)**: memulihkan cadangan bisa membuat aplikasi
+  tertutup mendadak karena berkas basis data ditimpa sementara koneksinya masih
+  terbuka. Kini basis data ditutup lebih dulu sebelum ditimpa, dan aplikasi
+  selalu kembali ke keadaan terkunci setelah restore (buka kunci untuk memuat
+  data yang dipulihkan). Verifikasi akhir memerlukan pengujian di perangkat.
 - **Autofill: logika deteksi field kini teruji (T-054)**: logika penentu kolom
   username/password dipisahkan menjadi unit mandiri sehingga bisa diuji otomatis,
   dan pengujian unit ditambahkan ke pipeline CI. Ini mengunci perbaikan deteksi

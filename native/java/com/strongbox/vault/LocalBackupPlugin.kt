@@ -203,6 +203,11 @@ class LocalBackupPlugin : Plugin() {
             resolver.openOutputStream(doc)?.use { writeBackupZip(ctx, it) }
                 ?: throw RuntimeException("open_failed")
 
+            // Diagnostik (T-058): ukuran app.db yang baru saja dicadangkan. Kecil
+            // (mis. < 40 KB) → vault kemungkinan KOSONG (bahaya: menimpa backup baik).
+            AutofillDiagnostics.log(ctx, "backup",
+                "tulis $AUTO_PREFIX$date : app.db=${ctx.getDatabasePath(FILE).length()}B (kecil=kemungkinan kosong)")
+
             // rotasi: hapus berkas auto terlama melebihi KEEP
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(
                 tree, DocumentsContract.getTreeDocumentId(tree))
@@ -216,6 +221,10 @@ class LocalBackupPlugin : Plugin() {
                 }
             }
             autos.sortBy { it.first } // nama mengandung tanggal → urut kronologis
+            // Diagnostik (T-058): berapa backup lama yang DIHAPUS rotasi. >0 berarti
+            // percobaan ini menghapus backup baik yang lebih lama.
+            if (autos.size > KEEP) AutofillDiagnostics.log(ctx, "backup",
+                "rotasi: total=${autos.size}, KEEP=$KEEP → hapus ${autos.size - KEEP} berkas terlama")
             while (autos.size > KEEP) {
                 val (_, id) = autos.removeAt(0)
                 runCatching {
@@ -275,6 +284,9 @@ class LocalBackupPlugin : Plugin() {
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY_FOLDER, uri.toString()).apply()
+            // Diagnostik (T-058): pengguna sering mengira ini "restore", padahal
+            // ini MENGAKTIFKAN folder backup lalu MENULIS vault saat ini.
+            AutofillDiagnostics.log(context, "folder", "folder dipilih → mengaktifkan backup + tulis cadangan (runAutoLocal)")
             // tulis cadangan pertama langsung sebagai konfirmasi
             Thread {
                 try { runAutoLocal(context); call.resolve(autoStatusObj()) }
@@ -404,10 +416,14 @@ class LocalBackupPlugin : Plugin() {
                 val tree = Uri.parse(uriStr)
                 val resolver = context.contentResolver
                 val existingId = findChildDocId(resolver, tree, SYNC_FILE)
-                    ?: return@Thread call.reject("no_remote_backup")
+                    ?: return@Thread run {
+                        AutofillDiagnostics.log(context, "restore", "syncPull: $SYNC_FILE TIDAK ADA di folder → no_remote_backup")
+                        call.reject("no_remote_backup")
+                    }
                 val doc = DocumentsContract.buildDocumentUriUsingTree(tree, existingId)
                 val input = resolver.openInputStream(doc) ?: return@Thread call.reject("open_failed")
                 val r = input.use { applyBackupZip(context, it) }
+                AutofillDiagnostics.log(context, "restore", "syncPull OK: app.db dipulihkan=${r.getLong("size")}B")
                 call.resolve(JSObject().put("ok", true).put("size", r.getLong("size"))
                     .put("time", System.currentTimeMillis()))
             } catch (e: Exception) { call.reject("sync_pull_failed: ${e.message}") }

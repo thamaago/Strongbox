@@ -24,5 +24,9 @@ class MainActivity : BridgeActivity() {
         registerPlugin(SetupPlugin::class.java)
         registerPlugin(DiagnosticsPlugin::class.java)
         super.onCreate(savedInstanceState)
+        // Diagnostik (T-058): tandai kelahiran activity. recreated=true berarti OS
+        // membuat ulang activity (mis. process-death saat SAF picker) → vault
+        // re-lock → pengguna harus login lagi. Metadata saja.
+        AutofillDiagnostics.log(this, "boot", "activity dibuat, recreated=${savedInstanceState != null}")
     }
 }

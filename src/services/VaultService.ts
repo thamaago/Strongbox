@@ -307,15 +307,22 @@ class VaultServiceImpl {
    * (DEK diturunkan ulang dari wrapPw tersinkron). Mendukung perangkat baru.
    */
   async restoreFromSync(): Promise<{ time: number; size: number }> {
-    // Jalankan dulu (unduh+verifikasi+timpa). Baru kunci HANYA bila sukses, agar
-    // kegagalan (no_folder/no_remote_backup/integrity) tidak men-logout pengguna.
-    // Aman menimpa saat DB masih terbuka: jurnal mode delete + mmap=0, plugin menulis
-    // ke temp lalu rename (koneksi lama memegang inode lama; unlock berikutnya buka file baru).
-    const r = await LocalBackup.syncPull();
-    await this.clearRecoveryPrefs();   // DEK berubah → kunci pemulihan lama tak valid
-    await this.lock();
-    this.emit(false);
-    return { time: r.time, size: r.size };
+    // T-056 — CRASH "app keluar" saat restore: menimpa app.db sementara koneksi
+    // SQLCipher masih TERBUKA bisa memicu abort SQLite di level native (SIGABRT)
+    // yang TIDAK tertangkap try/catch Kotlin → proses mati. Karena itu DB ditutup
+    // LEBIH DULU, baru file ditimpa. (Klaim lama "koneksi lama memegang inode lama"
+    // tidak menutup jalur fallback copyTo in-place, dan tetap rapuh saat rename.)
+    await this.closeDatabase();
+    try {
+      const r = await LocalBackup.syncPull();
+      await this.clearRecoveryPrefs();   // DEK berubah → kunci pemulihan lama tak valid
+      return { time: r.time, size: r.size };
+    } finally {
+      // DB sudah tertutup → satu-satunya keadaan konsisten adalah TERKUNCI, apa pun
+      // hasil syncPull (sukses maupun gagal). Unlock berikutnya membuka DB yang benar.
+      await this.lock();
+      this.emit(false);
+    }
   }
 
   // ── auto-backup terjadwal ──
