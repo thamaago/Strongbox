@@ -166,7 +166,9 @@ class LocalBackupPlugin : Plugin() {
                 val salt = m.optString("salt").ifEmpty { null }
                 val wrapPw = m.optString("wrapPw").ifEmpty { null }
                 val kdf = m.optString("kdf").ifEmpty { null }
-                val finalSize = NativeVaultSession.replaceDatabaseWithAtomicRollback(ctx, tmp, salt, wrapPw, kdf)
+                val finalSize = NativeVaultSession.replaceDatabaseWithAtomicRollback(
+                    ctx, tmp, expected.lowercase(), salt, wrapPw, kdf
+                )
                 return JSONObject().put("size", finalSize)
             } catch (e: Exception) {
                 tmp.delete()

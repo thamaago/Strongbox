@@ -86,14 +86,29 @@ object BackupVerifier {
 
     /**
      * Bersihkan file sementara sisa proses terputus.
-     * TIDAK PERNAH menyentuh `app.db.v2bak` atau `migration_v2_journal.json`!
+     * TIDAK PERNAH menyentuh `app.db.v2bak`, `migration_v2_journal.json`, atau
+     * `restore_journal.json`. Bila restore belum tuntas / ambigu, `app.db.prerestore`
+     * dan `app.db.import` juga WAJIB dipertahankan.
      */
-    fun sweepStaleTempFiles(databasesDir: File?, filesDir: File?) {
-        val protectedNames = setOf(
+    fun sweepStaleTempFiles(
+        databasesDir: File?,
+        filesDir: File?,
+        preserveRestoreArtifacts: Boolean? = null,
+    ) {
+        val restoreJournalExists = filesDir?.let { File(it, RestoreJournal.JOURNAL_FILE_NAME).exists() } == true
+        val keepRestore = (preserveRestoreArtifacts ?: false) || restoreJournalExists
+
+        val protectedNames = mutableSetOf(
             MigrationJournal.BACKUP_FILE_NAME,
             MigrationJournal.JOURNAL_FILE_NAME,
+            RestoreJournal.JOURNAL_FILE_NAME,
             NativeVaultSession.DB_NAME,
         )
+        if (keepRestore) {
+            protectedNames.add(RestoreJournal.PRE_RESTORE_FILE_NAME)
+            protectedNames.add(RestoreJournal.IMPORT_FILE_NAME)
+        }
+
         databasesDir?.listFiles()?.forEach { f ->
             if (f.name in protectedNames) return@forEach
             if (f.name.endsWith(".import") || f.name.endsWith(".tmp") ||

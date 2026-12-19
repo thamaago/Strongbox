@@ -14,13 +14,24 @@ class StrongboxApp : Application() {
         super.onCreate()
         // Inisialisasi pemilik sesi tunggal (tidak membuka DB sebelum unlock).
         NativeVaultSession.init(this)
+        var keepRestoreArtifacts = false
         try {
             NativeVaultSession.recoverPendingMigrationIfNeeded(this)
         } catch (_: Exception) {
             // Biarkan artefak pemulihan tetap utuh bila state ambigu.
         }
         try {
-            BackupVerifier.sweepStaleTempFiles(getDatabasePath(NativeVaultSession.DB_NAME).parentFile, filesDir)
+            val outcome = NativeVaultSession.recoverPendingRestoreIfNeeded(this)
+            keepRestoreArtifacts = outcome is RestoreCoordinator.RecoveryOutcome.HoldAmbiguous
+        } catch (_: Exception) {
+            keepRestoreArtifacts = true
+        }
+        try {
+            BackupVerifier.sweepStaleTempFiles(
+                getDatabasePath(NativeVaultSession.DB_NAME).parentFile,
+                filesDir,
+                preserveRestoreArtifacts = keepRestoreArtifacts,
+            )
         } catch (_: Exception) {
         }
     }

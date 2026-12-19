@@ -372,22 +372,75 @@ object NativeVaultSession {
             )
         }
 
+    private fun androidRestoreMetadataStore(context: Context): RestoreCoordinator.MetadataStore {
+        val prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+        return object : RestoreCoordinator.MetadataStore {
+            override fun readSnapshot(): RestoreCoordinator.VaultMetadataSnapshot =
+                RestoreCoordinator.VaultMetadataSnapshot(
+                    salt = prefs.getString("vault.salt", "").orEmpty(),
+                    wrapPw = prefs.getString("vault.wrapPw", "").orEmpty(),
+                    kdf = prefs.getString("vault.kdf", "").orEmpty(),
+                    wrapBio = prefs.getString("vault.wrapBio", "").orEmpty(),
+                    setupDone = prefs.getString("vault.setupDone", "").orEmpty(),
+                    migratedV2 = prefs.getString("vault.migratedV2", "").orEmpty(),
+                )
+
+            override fun commitTargetMetadata(salt: String, wrapPw: String, kdf: String): Boolean =
+                prefs.edit()
+                    .putString("vault.salt", salt)
+                    .putString("vault.wrapPw", wrapPw)
+                    .putString("vault.kdf", kdf)
+                    .putString("vault.setupDone", "1")
+                    .putString("vault.migratedV2", "1")
+                    .remove("vault.wrapBio")
+                    .commit()
+
+            override fun restoreMetadataSnapshot(snapshot: RestoreCoordinator.VaultMetadataSnapshot): Boolean {
+                val ed = prefs.edit()
+                if (snapshot.salt.isNotEmpty()) ed.putString("vault.salt", snapshot.salt) else ed.remove("vault.salt")
+                if (snapshot.wrapPw.isNotEmpty()) ed.putString("vault.wrapPw", snapshot.wrapPw) else ed.remove("vault.wrapPw")
+                if (snapshot.kdf.isNotEmpty()) ed.putString("vault.kdf", snapshot.kdf) else ed.remove("vault.kdf")
+                if (snapshot.wrapBio.isNotEmpty()) ed.putString("vault.wrapBio", snapshot.wrapBio) else ed.remove("vault.wrapBio")
+                if (snapshot.setupDone.isNotEmpty()) ed.putString("vault.setupDone", snapshot.setupDone) else ed.remove("vault.setupDone")
+                if (snapshot.migratedV2.isNotEmpty()) ed.putString("vault.migratedV2", snapshot.migratedV2) else ed.remove("vault.migratedV2")
+                return ed.commit()
+            }
+        }
+    }
+
+    /** Menjalankan pemulihan restore tertunda saat startup tanpa membuka DB. */
+    fun recoverPendingRestoreIfNeeded(context: Context): RestoreCoordinator.RecoveryOutcome =
+        sessionLock.withLock {
+            val dbFile = context.getDatabasePath(DB_NAME)
+            val preRestore = File(dbFile.parentFile, RestoreJournal.PRE_RESTORE_FILE_NAME)
+            val stagedImport = File(dbFile.parentFile, RestoreJournal.IMPORT_FILE_NAME)
+            val journalFile = File(context.filesDir, RestoreJournal.JOURNAL_FILE_NAME)
+            RestoreCoordinator.recoverPendingRestore(
+                dbFile = dbFile,
+                stagedImportFile = stagedImport,
+                preRestoreFile = preRestore,
+                journalFile = journalFile,
+                signer = RestoreJournal.KeystoreHmacSigner,
+                metadata = androidRestoreMetadataStore(context),
+            )
+        }
+
     /**
      * Membuat snapshot terverifikasi untuk backup di bawah `sessionLock`.
-     * Mengembalikan SHA-256 hex dari snapshot yang sudah lolos WAL checkpoint,
-     * salinan atomik, `PRAGMA integrity_check == "ok"`, dan validasi skema.
+     * Wajib dalam keadaan UNLOCKED agar `PRAGMA wal_checkpoint(TRUNCATE)`,
+     * `PRAGMA integrity_check == "ok"`, dan validasi skema dapat dijalankan.
      */
     fun createVerifiedSnapshot(context: Context, destFile: File): String = sessionLock.withLock {
         val dbFile = context.getDatabasePath(DB_NAME)
         if (!dbFile.exists()) throw IllegalStateException("no_local_db")
 
         val activeDb = dbHandle?.takeIf { it.isOpen }?.asSqlCipher()
-        val activeDek = unlockedDek
-        if (activeDb != null && activeDek != null) {
-            val cp = checkpointWal(activeDb)
-            if (!cp.isComplete) {
-                throw IllegalStateException("backup_checkpoint_busy")
-            }
+            ?: throw VaultLockedException()
+        val activeDek = unlockedDek ?: throw VaultLockedException()
+
+        val cp = checkpointWal(activeDb)
+        if (!cp.isComplete) {
+            throw IllegalStateException("backup_checkpoint_busy")
         }
         if (!BackupVerifier.isWalSidecarClean(dbFile)) {
             throw IllegalStateException("backup_wal_not_empty")
@@ -395,9 +448,7 @@ object NativeVaultSession {
 
         BackupVerifier.copyFileAtomicWithSync(dbFile, destFile)
         try {
-            if (activeDek != null) {
-                verifySnapshotWithKey(destFile, rawKey(activeDek), requireAppSchema = true)
-            }
+            verifySnapshotWithKey(destFile, rawKey(activeDek), requireAppSchema = true)
             if (destFile.length() < BackupVerifier.MIN_SQLITE_BYTES) {
                 throw IllegalStateException("invalid_snapshot_size")
             }
@@ -409,20 +460,21 @@ object NativeVaultSession {
     }
 
     /**
-     * Mengganti `app.db` secara atomik dengan snapshot cadangan yang sudah terverifikasi,
-     * menyimpan `app.db.prerestore` untuk rollback bila penggantian gagal, dan
-     * meng-commit metadata secara sinkron.
+     * Mengganti `app.db` menggunakan protokol `RestoreCoordinator` (jurnal HMAC,
+     * snapshot rollback DB + metadata penuh, commit sinkron + read-back).
      */
     fun replaceDatabaseWithAtomicRollback(
         context: Context,
         stagedImportFile: File,
+        stagedSha256: String,
         salt: String?,
         wrapPw: String?,
         kdf: String?,
     ): Long = sessionLock.withLock {
         val dbFile = context.getDatabasePath(DB_NAME)
         dbFile.parentFile?.mkdirs()
-        val preRestore = File(dbFile.parentFile, "$DB_NAME.prerestore")
+        val preRestore = File(dbFile.parentFile, RestoreJournal.PRE_RESTORE_FILE_NAME)
+        val journalFile = File(context.filesDir, RestoreJournal.JOURNAL_FILE_NAME)
 
         // Close active session cleanly before replacing DB
         authGeneration++
@@ -431,41 +483,18 @@ object NativeVaultSession {
         zero(unlockedDek)
         unlockedDek = null
 
-        val hadExisting = dbFile.exists()
-        if (hadExisting) {
-            BackupVerifier.copyFileAtomicWithSync(dbFile, preRestore)
-        }
-        try {
-            BackupVerifier.removeSidecars(dbFile)
-            if (!stagedImportFile.renameTo(dbFile)) {
-                BackupVerifier.copyFileAtomicWithSync(stagedImportFile, dbFile)
-                stagedImportFile.delete()
-            }
-            if (salt != null && wrapPw != null && kdf != null) {
-                val ed = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE).edit()
-                    .putString("vault.salt", salt)
-                    .putString("vault.wrapPw", wrapPw)
-                    .putString("vault.kdf", kdf)
-                    .putString("vault.setupDone", "1")
-                    .putString("vault.migratedV2", "1")
-                    .remove("vault.wrapBio")
-                if (!ed.commit()) {
-                    throw IllegalStateException("metadata_commit_failed")
-                }
-            }
-            if (preRestore.exists()) preRestore.delete()
-            return@withLock dbFile.length()
-        } catch (e: Exception) {
-            // Rollback to preRestore snapshot
-            if (hadExisting && preRestore.exists()) {
-                try {
-                    BackupVerifier.removeSidecars(dbFile)
-                    BackupVerifier.copyFileAtomicWithSync(preRestore, dbFile)
-                } catch (_: Exception) {
-                }
-            }
-            throw e
-        }
+        RestoreCoordinator.executeRestore(
+            dbFile = dbFile,
+            stagedImportFile = stagedImportFile,
+            preRestoreFile = preRestore,
+            journalFile = journalFile,
+            stagedSha256 = stagedSha256,
+            targetSalt = salt,
+            targetWrapPw = wrapPw,
+            targetKdf = kdf,
+            signer = RestoreJournal.KeystoreHmacSigner,
+            metadata = androidRestoreMetadataStore(context),
+        )
     }
 
     /** Jalankan operasi dengan DEK aktif tanpa menyalinnya keluar dari sesi. */

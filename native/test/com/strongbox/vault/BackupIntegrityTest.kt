@@ -69,6 +69,7 @@ class BackupIntegrityTest {
             val staleImport = File(dbDir, "app.db.import").apply { writeText("x") }
             val staleSnap = File(dbDir, "app.db.snap").apply { writeText("x") }
             val stalePre = File(dbDir, "app.db.prerestore").apply { writeText("x") }
+            val restoreJournal = File(filesDir, RestoreJournal.JOURNAL_FILE_NAME).apply { writeText("rj") }
             val mergeDir = File(filesDir, "merge").apply { mkdirs() }
             val staleRemote = File(mergeDir, "remote.db").apply { writeText("x") }
 
@@ -77,11 +78,12 @@ class BackupIntegrityTest {
             assertTrue(appDb.exists())
             assertTrue(v2Bak.exists())
             assertTrue(journal.exists())
-            assertFalse(staleImport.exists())
+            assertTrue(restoreJournal.exists())
+            assertTrue(stalePre.exists())
+            assertTrue(staleImport.exists())
             assertFalse(staleSnap.exists())
-            assertFalse(stalePre.exists())
             assertFalse(staleRemote.exists())
-            assertEquals(3, dbDir.listFiles()?.size)
+            assertEquals(5, dbDir.listFiles()?.size)
         } finally {
             dbDir.deleteRecursively()
             filesDir.deleteRecursively()
