@@ -14,5 +14,14 @@ class StrongboxApp : Application() {
         super.onCreate()
         // Inisialisasi pemilik sesi tunggal (tidak membuka DB sebelum unlock).
         NativeVaultSession.init(this)
+        try {
+            NativeVaultSession.recoverPendingMigrationIfNeeded(this)
+        } catch (_: Exception) {
+            // Biarkan artefak pemulihan tetap utuh bila state ambigu.
+        }
+        try {
+            BackupVerifier.sweepStaleTempFiles(getDatabasePath(NativeVaultSession.DB_NAME).parentFile, filesDir)
+        } catch (_: Exception) {
+        }
     }
 }

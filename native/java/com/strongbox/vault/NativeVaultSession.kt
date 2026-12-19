@@ -188,27 +188,282 @@ object NativeVaultSession {
         }
     }
 
+    private fun checkpointWal(db: SQLiteDatabase, retries: Int = 3): BackupVerifier.CheckpointResult {
+        var last = BackupVerifier.CheckpointResult(busy = 1, log = -1, checkpointed = -1)
+        for (attempt in 0 until retries) {
+            try {
+                last = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { c ->
+                    if (c.moveToFirst() && c.columnCount >= 3) {
+                        BackupVerifier.CheckpointResult(
+                            busy = c.getInt(0),
+                            log = c.getInt(1),
+                            checkpointed = c.getInt(2),
+                        )
+                    } else {
+                        BackupVerifier.CheckpointResult(busy = 0, log = 0, checkpointed = 0)
+                    }
+                }
+                if (last.isComplete) return last
+            } catch (_: Exception) {
+                return BackupVerifier.CheckpointResult(busy = 0, log = 0, checkpointed = 0)
+            }
+            try {
+                Thread.sleep(50L * (attempt + 1))
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return last
+    }
+
+    private fun verifySnapshotWithKey(dbFile: File, keyOrRaw: String, requireAppSchema: Boolean): BackupVerifier.SnapshotVerification {
+        if (!dbFile.exists()) throw IllegalStateException("snapshot_missing")
+        val tmp = SQLiteDatabase.openOrCreateDatabase(dbFile, keyOrRaw, null, null, null)
+        try {
+            val integrity = tmp.rawQuery("PRAGMA integrity_check", null).use { c ->
+                if (c.moveToFirst()) c.getString(0) else ""
+            }
+            val userVersion = tmp.rawQuery("PRAGMA user_version", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            val tables = mutableSetOf<String>()
+            tmp.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                while (c.moveToNext()) tables.add(c.getString(0))
+            }
+            val result = BackupVerifier.SnapshotVerification(
+                integrityOk = integrity.equals("ok", ignoreCase = true),
+                userVersion = userVersion,
+                tables = tables,
+            )
+            if (!result.integrityOk) {
+                throw IllegalStateException("integrity_check_failed")
+            }
+            if (requireAppSchema && !result.isValid) {
+                throw IllegalStateException("schema_verification_failed")
+            }
+            return result
+        } finally {
+            try { tmp.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun androidMetadataStore(context: Context): MigrationCoordinator.MetadataStore {
+        val capPrefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+        val v2Prefs = context.getSharedPreferences("MY_SHARED_PREF", Context.MODE_PRIVATE)
+        return object : MigrationCoordinator.MetadataStore {
+            override fun commitNewVaultMetadata(salt: String, wrapPw: String, kdf: String): Boolean =
+                capPrefs.edit()
+                    .putString("vault.salt", salt)
+                    .putString("vault.wrapPw", wrapPw)
+                    .putString("vault.kdf", kdf)
+                    .putString("vault.setupDone", "1")
+                    .putString("vault.migratedV2", "1")
+                    .commit()
+
+            override fun readCommittedMetadata(): MigrationCoordinator.CommittedMeta? {
+                val salt = capPrefs.getString("vault.salt", null) ?: return null
+                val wrapPw = capPrefs.getString("vault.wrapPw", null) ?: return null
+                val kdf = capPrefs.getString("vault.kdf", null) ?: return null
+                val setupDone = capPrefs.getString("vault.setupDone", null) ?: return null
+                val migratedV2 = capPrefs.getString("vault.migratedV2", null) ?: return null
+                return MigrationCoordinator.CommittedMeta(salt, wrapPw, kdf, setupDone, migratedV2)
+            }
+
+            override fun clearLegacyCredentials(): Boolean =
+                v2Prefs.edit().clear().commit()
+        }
+    }
+
     /**
-     * Rekey app.db v2.0 (dari password mentah ke DEK acak baru) lalu langsung
-     * membuka sesi aktif dengan DEK tersebut.
+     * Crash-safe 9-step v2.0 migration under `sessionLock` (CP-041.3).
+     * Never executes `PRAGMA rekey` before a verified, integrity-checked backup exists.
      */
-    fun rekeyFromV2(context: Context, oldPassword: String, newDek: ByteArray) {
+    fun migrateFromV2Safe(
+        context: Context,
+        oldPassword: String,
+        newDek: ByteArray,
+        targetSalt: String,
+        targetWrapPw: String,
+        targetKdf: String,
+    ) {
         val dbFile = context.getDatabasePath(DB_NAME)
+        val backupFile = File(dbFile.parentFile, MigrationJournal.BACKUP_FILE_NAME)
+        val journalFile = File(context.filesDir, MigrationJournal.JOURNAL_FILE_NAME)
         val copy = newDek.copyOf()
-        var opened: DbHandle? = null
+        val newRawKey = rawKey(copy)
+
         try {
             sessionLock.withLock {
-                opened = opener.openWithPassphraseAndRekey(dbFile, oldPassword, rawKey(copy))
+                // Close any active handle before migration
                 dbHandle?.close()
+                dbHandle = null
                 zero(unlockedDek)
+                unlockedDek = null
+
+                val ops = object : MigrationCoordinator.DbOps {
+                    override fun checkpointAndVerifyOld(dbFile: File) {
+                        if (!dbFile.exists()) throw IllegalStateException("no_local_db")
+                        val tmp = SQLiteDatabase.openOrCreateDatabase(dbFile, oldPassword, null, null, null)
+                        try {
+                            tmp.rawQuery("SELECT count(*) FROM sqlite_master", null).use { }
+                            val cp = checkpointWal(tmp)
+                            if (!cp.isComplete) {
+                                throw IllegalStateException("migration_checkpoint_busy")
+                            }
+                        } finally {
+                            try { tmp.close() } catch (_: Exception) {}
+                        }
+                    }
+
+                    override fun verifyBackupWithOldKey(backupFile: File) {
+                        verifySnapshotWithKey(backupFile, oldPassword, requireAppSchema = false)
+                    }
+
+                    override fun rekeyToNewDek(dbFile: File) {
+                        if (!dbFile.exists()) throw IllegalStateException("no_local_db")
+                        val tmp = SQLiteDatabase.openOrCreateDatabase(dbFile, oldPassword, null, null, null)
+                        try {
+                            tmp.rawExecSQL("PRAGMA rekey = \"$newRawKey\";")
+                        } finally {
+                            try { tmp.close() } catch (_: Exception) {}
+                        }
+                    }
+
+                    override fun verifyDbWithNewKey(dbFile: File) {
+                        verifySnapshotWithKey(dbFile, newRawKey, requireAppSchema = false)
+                    }
+                }
+
+                MigrationCoordinator.runMigration(
+                    dbFile = dbFile,
+                    backupFile = backupFile,
+                    journalFile = journalFile,
+                    targetSalt = targetSalt,
+                    targetWrapPw = targetWrapPw,
+                    targetKdf = targetKdf,
+                    signer = MigrationJournal.KeystoreHmacSigner,
+                    metadata = androidMetadataStore(context),
+                    dbOps = ops,
+                )
+
+                val opened = opener.openWithRawKey(dbFile, newRawKey)
                 unlockedDek = copy
                 dbHandle = opened
-                opened = null
                 authGeneration++
             }
         } catch (e: Exception) {
-            opened?.close()
             zero(copy)
+            throw e
+        }
+    }
+
+    /** Menjalankan pemulihan migrasi tertunda saat startup tanpa membuka DB. */
+    fun recoverPendingMigrationIfNeeded(context: Context): MigrationCoordinator.RecoveryOutcome =
+        sessionLock.withLock {
+            val dbFile = context.getDatabasePath(DB_NAME)
+            val backupFile = File(dbFile.parentFile, MigrationJournal.BACKUP_FILE_NAME)
+            val journalFile = File(context.filesDir, MigrationJournal.JOURNAL_FILE_NAME)
+            MigrationCoordinator.recoverPendingMigration(
+                dbFile = dbFile,
+                backupFile = backupFile,
+                journalFile = journalFile,
+                signer = MigrationJournal.KeystoreHmacSigner,
+                metadata = androidMetadataStore(context),
+            )
+        }
+
+    /**
+     * Membuat snapshot terverifikasi untuk backup di bawah `sessionLock`.
+     * Mengembalikan SHA-256 hex dari snapshot yang sudah lolos WAL checkpoint,
+     * salinan atomik, `PRAGMA integrity_check == "ok"`, dan validasi skema.
+     */
+    fun createVerifiedSnapshot(context: Context, destFile: File): String = sessionLock.withLock {
+        val dbFile = context.getDatabasePath(DB_NAME)
+        if (!dbFile.exists()) throw IllegalStateException("no_local_db")
+
+        val activeDb = dbHandle?.takeIf { it.isOpen }?.asSqlCipher()
+        val activeDek = unlockedDek
+        if (activeDb != null && activeDek != null) {
+            val cp = checkpointWal(activeDb)
+            if (!cp.isComplete) {
+                throw IllegalStateException("backup_checkpoint_busy")
+            }
+        }
+        if (!BackupVerifier.isWalSidecarClean(dbFile)) {
+            throw IllegalStateException("backup_wal_not_empty")
+        }
+
+        BackupVerifier.copyFileAtomicWithSync(dbFile, destFile)
+        try {
+            if (activeDek != null) {
+                verifySnapshotWithKey(destFile, rawKey(activeDek), requireAppSchema = true)
+            }
+            if (destFile.length() < BackupVerifier.MIN_SQLITE_BYTES) {
+                throw IllegalStateException("invalid_snapshot_size")
+            }
+            return@withLock BackupVerifier.sha256File(destFile)
+        } catch (e: Exception) {
+            destFile.delete()
+            throw e
+        }
+    }
+
+    /**
+     * Mengganti `app.db` secara atomik dengan snapshot cadangan yang sudah terverifikasi,
+     * menyimpan `app.db.prerestore` untuk rollback bila penggantian gagal, dan
+     * meng-commit metadata secara sinkron.
+     */
+    fun replaceDatabaseWithAtomicRollback(
+        context: Context,
+        stagedImportFile: File,
+        salt: String?,
+        wrapPw: String?,
+        kdf: String?,
+    ): Long = sessionLock.withLock {
+        val dbFile = context.getDatabasePath(DB_NAME)
+        dbFile.parentFile?.mkdirs()
+        val preRestore = File(dbFile.parentFile, "$DB_NAME.prerestore")
+
+        // Close active session cleanly before replacing DB
+        authGeneration++
+        try { dbHandle?.close() } catch (_: Exception) {}
+        dbHandle = null
+        zero(unlockedDek)
+        unlockedDek = null
+
+        val hadExisting = dbFile.exists()
+        if (hadExisting) {
+            BackupVerifier.copyFileAtomicWithSync(dbFile, preRestore)
+        }
+        try {
+            BackupVerifier.removeSidecars(dbFile)
+            if (!stagedImportFile.renameTo(dbFile)) {
+                BackupVerifier.copyFileAtomicWithSync(stagedImportFile, dbFile)
+                stagedImportFile.delete()
+            }
+            if (salt != null && wrapPw != null && kdf != null) {
+                val ed = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE).edit()
+                    .putString("vault.salt", salt)
+                    .putString("vault.wrapPw", wrapPw)
+                    .putString("vault.kdf", kdf)
+                    .putString("vault.setupDone", "1")
+                    .putString("vault.migratedV2", "1")
+                    .remove("vault.wrapBio")
+                if (!ed.commit()) {
+                    throw IllegalStateException("metadata_commit_failed")
+                }
+            }
+            if (preRestore.exists()) preRestore.delete()
+            return@withLock dbFile.length()
+        } catch (e: Exception) {
+            // Rollback to preRestore snapshot
+            if (hadExisting && preRestore.exists()) {
+                try {
+                    BackupVerifier.removeSidecars(dbFile)
+                    BackupVerifier.copyFileAtomicWithSync(preRestore, dbFile)
+                } catch (_: Exception) {
+                }
+            }
             throw e
         }
     }

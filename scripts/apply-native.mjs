@@ -87,6 +87,15 @@ async function main() {
     throw new Error(`apply-native GAGAL: direktori unit test native tidak ditemukan di ${nativeTestDir}`);
   }
 
+  // 1c) Kotlin Android instrumentation tests → android/app/src/androidTest/kotlin/com/strongbox/vault
+  const nativeAndroidTestDir = path.join(NATIVE, 'androidTest', PKG_PATH);
+  const androidTestDst = path.join(ANDROID, 'app', 'src', 'androidTest', 'kotlin', PKG_PATH);
+  if (await exists(nativeAndroidTestDir)) {
+    await fs.mkdir(androidTestDst, { recursive: true });
+    await copyDir(nativeAndroidTestDir, androidTestDst);
+    log('copied Kotlin androidTest instrumentation tests');
+  }
+
   // 2) AndroidManifest + seluruh res (xml, ikon mipmap, splash)
   await fs.copyFile(path.join(NATIVE, 'AndroidManifest.xml'),
     path.join(ANDROID, 'app', 'src', 'main', 'AndroidManifest.xml'));

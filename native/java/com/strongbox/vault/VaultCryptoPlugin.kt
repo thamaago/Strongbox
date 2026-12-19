@@ -321,11 +321,13 @@ class VaultCryptoPlugin : Plugin() {
             val kdf = chooseKdfDescriptor()
             kek = deriveKek(pw, salt, kdf)
             val wrapPw = aesGcmEncrypt(kek, dek)
-            NativeVaultSession.rekeyFromV2(context, oldPassword, dek)
+            val saltB64 = b64(salt)
+            val wrapB64 = b64(wrapPw)
+            NativeVaultSession.migrateFromV2Safe(context, oldPassword, dek, saltB64, wrapB64, kdf)
 
             val ret = JSObject()
-            ret.put("salt", b64(salt))
-            ret.put("wrapPw", b64(wrapPw))
+            ret.put("salt", saltB64)
+            ret.put("wrapPw", wrapB64)
             ret.put("kdf", kdf)
             call.resolve(ret)
         } catch (_: Exception) {

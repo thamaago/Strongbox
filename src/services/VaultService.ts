@@ -36,9 +36,6 @@ const KEYS = {
   recKdf: 'vault.recKdf',
 } as const;
 
-// Old v2.0 prefs (untuk migrasi)
-const V2 = { prefsFile: 'MY_SHARED_PREF', passwordKey: 'password' };
-
 const DEFAULT_AUTOLOCK_MS = 90_000; // 90 dtk idle → lock
 
 type UnlockListener = (unlocked: boolean) => void;
@@ -217,13 +214,9 @@ class VaultServiceImpl {
    * atau diminta ke pengguna bila prefs sudah bersih).
    */
   async migrateFromV2(oldMasterPassword: string): Promise<void> {
-    const r = await VaultCrypto.migrateFromV2({ oldMasterPassword });
-    await Preferences.set({ key: KEYS.salt, value: r.salt });
-    await Preferences.set({ key: KEYS.wrapPw, value: r.wrapPw });
-    await Preferences.set({ key: KEYS.kdf, value: r.kdf });
-    await Preferences.set({ key: KEYS.setupDone, value: '1' });
-    await Preferences.set({ key: KEYS.migratedV2, value: '1' });
-    await this.eraseV2Password();
+    await VaultCrypto.migrateFromV2({ oldMasterPassword });
+    this.armBindings();
+    this.resetIdleTimer();
     this.emit(true);
   }
 
@@ -351,9 +344,6 @@ class VaultServiceImpl {
 
   private async closeDatabase(): Promise<void> {
     await VaultCrypto.lock();
-  }
-  private async eraseV2Password(): Promise<void> {
-    try { await Preferences.remove({ key: V2.passwordKey }); } catch { /* noop */ }
   }
 }
 

@@ -32,6 +32,7 @@ tasks.configureEach { t ->
 android {
     sourceSets {
         test.kotlin.srcDirs += 'src/test/kotlin'
+        androidTest.kotlin.srcDirs += 'src/androidTest/kotlin'
     }
     testOptions {
         unitTests.returnDefaultValues = true
