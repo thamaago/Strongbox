@@ -11,6 +11,7 @@ const NATIVE = path.join(ROOT, 'native');
 const ANDROID = path.join(ROOT, 'android');
 const PKG_PATH = path.join('com', 'strongbox', 'vault');
 const JAVA_DIR = path.join(ANDROID, 'app', 'src', 'main', 'java', PKG_PATH);
+const TEST_JAVA_DIR = path.join(ANDROID, 'app', 'src', 'test', 'kotlin', PKG_PATH);
 const RES_DIR = path.join(ANDROID, 'app', 'src', 'main', 'res');
 // Versi Kotlin TIDAK di-hard-code: ia HARUS selaras dengan Capacitor yang benar-benar
 // terpasang (KGP 1.9 tak bisa membaca metadata Kotlin 2.x milik Capacitor 8, dan
@@ -75,6 +76,16 @@ async function main() {
   const genMain = path.join(JAVA_DIR, 'MainActivity.java');
   if (await exists(genMain)) { await fs.rm(genMain); log('removed generated MainActivity.java'); }
   log('copied Kotlin sources');
+
+  // 1b) Kotlin unit tests → android/app/src/test/kotlin/com/strongbox/vault
+  const nativeTestDir = path.join(NATIVE, 'test', PKG_PATH);
+  if (await exists(nativeTestDir)) {
+    await fs.mkdir(TEST_JAVA_DIR, { recursive: true });
+    await copyDir(nativeTestDir, TEST_JAVA_DIR);
+    log('copied Kotlin unit tests');
+  } else {
+    throw new Error(`apply-native GAGAL: direktori unit test native tidak ditemukan di ${nativeTestDir}`);
+  }
 
   // 2) AndroidManifest + seluruh res (xml, ikon mipmap, splash)
   await fs.copyFile(path.join(NATIVE, 'AndroidManifest.xml'),

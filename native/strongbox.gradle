@@ -27,11 +27,11 @@ tasks.configureEach { t ->
 
 // Uji unit JVM (tanpa perangkat). FieldClassifier adalah logika murni deteksi
 // field autofill (T-053) — di sinilah CI membuktikan logikanya, karena sandbox
-// pengembangan tak bisa menjalankan Kotlin. Sumber uji di native/test.
+// pengembangan tak bisa menjalankan Kotlin. Sumber uji dari native/test disalin
+// ke android/app/src/test/kotlin oleh scripts/apply-native.mjs.
 android {
     sourceSets {
-        test.java.srcDirs += 'test'
-        test.kotlin.srcDirs += 'test'
+        test.kotlin.srcDirs += 'src/test/kotlin'
     }
     testOptions {
         unitTests.returnDefaultValues = true
