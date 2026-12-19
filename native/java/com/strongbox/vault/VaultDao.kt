@@ -3,6 +3,7 @@ package com.strongbox.vault
 import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * VaultDao — lapisan akses data terstruktur dan terparameter (CP-041.2).
@@ -19,6 +20,13 @@ object VaultDao {
 
     class InvalidArgumentException(code: String = "invalid_argument") : IllegalArgumentException(code)
     class NotFoundException(code: String = "not_found") : IllegalStateException(code)
+
+    /** Revisi data audit untuk membatalkan snapshot HIBP yang sudah basi akibat edit/hapus. */
+    private val auditDataRevision = AtomicLong(0L)
+
+    fun currentAuditDataRevision(): Long = auditDataRevision.get()
+
+    internal fun bumpAuditDataRevision(): Long = auditDataRevision.incrementAndGet()
 
     /** Abstraksi tipis agar VaultDao dapat diuji secara unit di JVM tanpa native `.so`. */
     interface DbExecutor {
@@ -388,6 +396,7 @@ object VaultDao {
             }
             ex.exec("DELETE FROM deleted_entries WHERE id=?", arrayOf(id))
         }
+        bumpAuditDataRevision()
         return id
     }
 
@@ -401,6 +410,7 @@ object VaultDao {
                 arrayOf(cleanId, ts)
             )
         }
+        bumpAuditDataRevision()
     }
 
     fun bulkMoveEntries(ex: DbExecutor, ids: List<String>, groupId: String) {
@@ -437,6 +447,7 @@ object VaultDao {
                 )
             }
         }
+        bumpAuditDataRevision()
     }
 
     /** Internal native-only: dibaca langsung oleh NativeSecurityAudit, tidak diekspos ke JS. */

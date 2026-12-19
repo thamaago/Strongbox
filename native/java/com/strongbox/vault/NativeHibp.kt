@@ -7,21 +7,27 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Arrays
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * NativeHibp — pengecekan kebocoran password k-anonymity di native Kotlin (CP-041.4).
  *
  * KONTRAK KEAMANAN:
- *  - Password di-hash SHA-1 secara lokal di dalam native Kotlin.
+ *  - Kandidat plaintext dikonversi menjadi `CandidateDigest` (tanpa referensi ke
+ *    `AuditCandidate` maupun plaintext `value`) **sebelum** I/O jaringan dimulai.
  *  - HANYA 5 karakter heksadesimal pertama (prefix) yang dikirim lewat HTTPS
  *    ke endpoint range Have I Been Pwned dengan header `Add-Padding: true`.
  *  - Pencocokan sufiks 35 karakter dilakukan 100% lokal.
  *  - Password, hash penuh, sufiks, maupun prefix TIDAK pernah dikembalikan ke JS
  *    dan TIDAK pernah dicatat ke log.
- *  - Buffer byte sementara (`passwordBytes`, `digest`) di-zeroize di blok `finally`.
+ *  - Buffer mutable sementara (`bytes`, `hash`, `chars`) di-zeroize di blok `finally`.
  *    (Catatan: `String` Kotlin/JVM immutable yang berasal dari kursor SQLite
- *    tidak dapat dijamin terhapus dari memori JVM.)
+ *    tidak dapat dijamin terhapus dari heap JVM/ART.)
  *  - Kegagalan jaringan/HTTP/timeout menghasilkan status `unavailable`, TIDAK pernah `clean`.
+ *  - `AuditCoordinator` membatasi konkurensi (single-flight) dan mencegah hasil basi
+ *    (akibat edit/hapus, lock/unlock, perubahan `authGeneration`, atau run lebih baru)
+ *    menimpa status audit terbaru.
  */
 object NativeHibp {
 
@@ -38,6 +44,7 @@ object NativeHibp {
     const val STATUS_UNAVAILABLE = "unavailable"
 
     class SessionInvalidatedException : IllegalStateException("vault_locked")
+    class StaleAuditException : IllegalStateException("audit_stale")
 
     data class BreachedItem(
         val entryId: String,
@@ -56,13 +63,104 @@ object NativeHibp {
         val checkedAt: Long,
     )
 
-    private data class CandidateHash(
-        val candidate: NativeSecurityAudit.AuditCandidate,
-        val prefix: String,
-        val suffix: String,
+    /**
+     * Representasi minimal yang ditahan selama I/O jaringan.
+     * Tidak menyimpan referensi ke `AuditCandidate` maupun plaintext password.
+     * `toString()` disamarkan agar prefix/suffix tidak pernah bocor ke log.
+     */
+    class CandidateDigest(
+        val entryId: String,
+        val entryTitle: String,
+        val label: String,
+        internal val prefix: String,
+        internal val suffix: String,
+    ) {
+        override fun toString(): String = "CandidateDigest(entryId=$entryId, label=$label)"
+    }
+
+    data class RunToken(
+        val runId: Long,
+        val startGen: Long,
+        val startDataRevision: Long,
     )
 
-    /** Hitung SHA-1 uppercase 40-char hex dan zeroize buffer sementara. */
+    enum class PublishOutcome {
+        PUBLISHED,
+        STALE_SESSION,
+        STALE_DATA,
+        STALE_RUN,
+    }
+
+    /**
+     * Koordinator konkurensi & konsistensi snapshot audit HIBP.
+     * - Maksimum 1 audit HIBP aktif (`inFlight` single-flight).
+     * - `runId` monotonik mencegah run lama menimpa hasil run baru.
+     * - Memvalidasi `isUnlocked`, `authGeneration`, dan `dataRevision` saat publikasi.
+     */
+    class AuditCoordinator {
+        private val inFlight = AtomicBoolean(false)
+        private val latestIssuedRunId = AtomicLong(0L)
+        private val latestPublishedRunId = AtomicLong(0L)
+        private val activeRunId = AtomicLong(-1L)
+        private val publishLock = Any()
+
+        fun tryBeginRun(startGen: Long, startDataRevision: Long): RunToken? {
+            if (!inFlight.compareAndSet(false, true)) return null
+            val runId = latestIssuedRunId.incrementAndGet()
+            activeRunId.set(runId)
+            return RunToken(runId, startGen, startDataRevision)
+        }
+
+        /** Hanya untuk pengujian deterministik overlap dua run & penolakan hasil basi. */
+        internal fun beginRunForTest(startGen: Long, startDataRevision: Long): RunToken {
+            val runId = latestIssuedRunId.incrementAndGet()
+            return RunToken(runId, startGen, startDataRevision)
+        }
+
+        fun isSnapshotValid(
+            token: RunToken,
+            isUnlocked: Boolean,
+            currentGen: Long,
+            currentDataRevision: Long,
+        ): Boolean {
+            if (!isUnlocked || currentGen != token.startGen) return false
+            if (currentDataRevision != token.startDataRevision) return false
+            return token.runId > latestPublishedRunId.get()
+        }
+
+        fun tryPublish(
+            token: RunToken,
+            isUnlocked: Boolean,
+            currentGen: Long,
+            currentDataRevision: Long,
+            onPublish: () -> Unit,
+        ): PublishOutcome = synchronized(publishLock) {
+            if (!isUnlocked || currentGen != token.startGen) {
+                return PublishOutcome.STALE_SESSION
+            }
+            if (currentDataRevision != token.startDataRevision) {
+                return PublishOutcome.STALE_DATA
+            }
+            if (token.runId <= latestPublishedRunId.get()) {
+                return PublishOutcome.STALE_RUN
+            }
+            onPublish()
+            latestPublishedRunId.set(token.runId)
+            return PublishOutcome.PUBLISHED
+        }
+
+        fun finishRun(token: RunToken) {
+            if (activeRunId.compareAndSet(token.runId, -1L)) {
+                inFlight.set(false)
+            }
+        }
+
+        fun isRunning(): Boolean = inFlight.get()
+    }
+
+    val coordinator = AuditCoordinator()
+
+    /** Hitung SHA-1 uppercase 40-char hex dan zeroize buffer mutable sementara. */
     internal fun sha1HexUpper(input: String): String {
         val bytes = input.toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-1")
@@ -83,6 +181,28 @@ object NativeHibp {
             Arrays.fill(hash, 0.toByte())
             Arrays.fill(chars, '\u0000')
         }
+    }
+
+    /**
+     * Konversi kandidat plaintext menjadi `CandidateDigest` minimal.
+     * Pemanggil dapat segera melepas list `candidates` sebelum I/O jaringan dimulai.
+     */
+    fun prepareDigests(candidates: List<NativeSecurityAudit.AuditCandidate>): List<CandidateDigest> {
+        val out = ArrayList<CandidateDigest>(candidates.size)
+        for (c in candidates) {
+            if (c.value.isEmpty()) continue
+            val full = sha1HexUpper(c.value)
+            out.add(
+                CandidateDigest(
+                    entryId = c.entryId,
+                    entryTitle = c.entryTitle,
+                    label = c.label,
+                    prefix = full.substring(0, 5),
+                    suffix = full.substring(5),
+                )
+            )
+        }
+        return out
     }
 
     /** Parse respons `SUFFIX:COUNT` dari HIBP menjadi peta sufiks -> jumlah (> 0). */
@@ -141,23 +261,19 @@ object NativeHibp {
     }
 
     /**
-     * Cek kandidat audit secara k-anonymity dengan deduplikasi prefix 5-char.
-     *
-     * @param candidates kandidat field secret non-TOTP dari `VaultDao`.
-     * @param fetcher fungsi HTTP range fetcher (diinjeksi untuk unit test offline).
-     * @param isSessionValid callback pengecekan unlock & `authGeneration` sebelum tiap request.
-     * @param nowProvider penyedia timestamp (diinjeksi untuk test deterministik).
+     * Cek digest yang sudah disiapkan (tanpa menahan plaintext `AuditCandidate` selama jaringan).
      */
-    fun checkCandidates(
-        candidates: List<NativeSecurityAudit.AuditCandidate>,
+    fun checkPreparedDigests(
+        digests: List<CandidateDigest>,
         fetcher: (String) -> String? = ::defaultFetchRange,
         isSessionValid: () -> Boolean = { true },
+        isDataCurrent: () -> Boolean = { true },
         nowProvider: () -> Long = System::currentTimeMillis,
     ): HibpSummary {
         if (!isSessionValid()) throw SessionInvalidatedException()
+        if (!isDataCurrent()) throw StaleAuditException()
 
-        val valid = candidates.filter { it.value.isNotEmpty() }
-        if (valid.isEmpty()) {
+        if (digests.isEmpty()) {
             return HibpSummary(
                 status = STATUS_CLEAN,
                 checkedCount = 0,
@@ -169,61 +285,80 @@ object NativeHibp {
             )
         }
 
-        val hashed = valid.map { c ->
-            val full = sha1HexUpper(c.value)
-            CandidateHash(c, full.substring(0, 5), full.substring(5))
-        }
-
         val uniquePrefixes = LinkedHashSet<String>()
-        for (h in hashed) uniquePrefixes.add(h.prefix)
+        for (d in digests) uniquePrefixes.add(d.prefix)
 
         val prefixResults = HashMap<String, Map<String, Int>?>(uniquePrefixes.size)
-        for (prefix in uniquePrefixes) {
-            if (!isSessionValid()) throw SessionInvalidatedException()
-            val body = try {
-                fetcher(prefix)
-            } catch (_: Exception) {
-                null
+        try {
+            for (prefix in uniquePrefixes) {
+                if (!isSessionValid()) throw SessionInvalidatedException()
+                if (!isDataCurrent()) throw StaleAuditException()
+                val body = try {
+                    fetcher(prefix)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!isSessionValid()) throw SessionInvalidatedException()
+                if (!isDataCurrent()) throw StaleAuditException()
+                prefixResults[prefix] = body?.let(::parseRangeResponse)
             }
-            if (!isSessionValid()) throw SessionInvalidatedException()
-            prefixResults[prefix] = body?.let(::parseRangeResponse)
-        }
 
-        val breached = mutableListOf<BreachedItem>()
-        var unavailableCount = 0
-        for (h in hashed) {
-            val map = prefixResults[h.prefix]
-            if (map == null) {
-                unavailableCount++
-            } else {
-                val count = map[h.suffix]
-                if (count != null && count > 0) {
-                    breached.add(
-                        BreachedItem(
-                            entryId = h.candidate.entryId,
-                            entryTitle = h.candidate.entryTitle,
-                            label = h.candidate.label,
-                            count = count,
+            val breached = mutableListOf<BreachedItem>()
+            var unavailableCount = 0
+            for (d in digests) {
+                val map = prefixResults[d.prefix]
+                if (map == null) {
+                    unavailableCount++
+                } else {
+                    val count = map[d.suffix]
+                    if (count != null && count > 0) {
+                        breached.add(
+                            BreachedItem(
+                                entryId = d.entryId,
+                                entryTitle = d.entryTitle,
+                                label = d.label,
+                                count = count,
+                            )
                         )
-                    )
+                    }
                 }
             }
-        }
 
-        val status = when {
-            breached.isNotEmpty() -> STATUS_BREACHED
-            unavailableCount > 0 -> STATUS_UNAVAILABLE
-            else -> STATUS_CLEAN
-        }
+            val status = when {
+                breached.isNotEmpty() -> STATUS_BREACHED
+                unavailableCount > 0 -> STATUS_UNAVAILABLE
+                else -> STATUS_CLEAN
+            }
 
-        return HibpSummary(
-            status = status,
-            checkedCount = hashed.size,
-            uniquePrefixCount = uniquePrefixes.size,
-            breachedCount = breached.size,
-            unavailableCount = unavailableCount,
-            breached = breached,
-            checkedAt = nowProvider(),
+            return HibpSummary(
+                status = status,
+                checkedCount = digests.size,
+                uniquePrefixCount = uniquePrefixes.size,
+                breachedCount = breached.size,
+                unavailableCount = unavailableCount,
+                breached = breached,
+                checkedAt = nowProvider(),
+            )
+        } finally {
+            prefixResults.clear()
+        }
+    }
+
+    /** Convenience wrapper: langsung konversi kandidat ke digest lalu lepaskan referensi plaintext. */
+    fun checkCandidates(
+        candidates: List<NativeSecurityAudit.AuditCandidate>,
+        fetcher: (String) -> String? = ::defaultFetchRange,
+        isSessionValid: () -> Boolean = { true },
+        isDataCurrent: () -> Boolean = { true },
+        nowProvider: () -> Long = System::currentTimeMillis,
+    ): HibpSummary {
+        val digests = prepareDigests(candidates)
+        return checkPreparedDigests(
+            digests = digests,
+            fetcher = fetcher,
+            isSessionValid = isSessionValid,
+            isDataCurrent = isDataCurrent,
+            nowProvider = nowProvider,
         )
     }
 }

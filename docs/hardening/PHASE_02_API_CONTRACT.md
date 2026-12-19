@@ -59,12 +59,57 @@
 - `bulkMoveEntries({ ids, groupId }) -> { ok: true }`
 - `bulkDeleteEntries({ ids }) -> { ok: true }`
 
-### 3.2 Native TOTP & Native Security Audit
+### 3.2 Native TOTP & Native Security Audit (CP-041.4 Final Contract)
+
 - `getTotpCode({ entryId, fieldId, timestampMs? }) -> { code: string, period: number, remainingSeconds: number, digits: number }`
-- `getSecurityAuditSummary() -> { totalPasswords: number, weakItems: Array<{ entryId, entryTitle, label, score }>, duplicateGroups: Array<{ groupHash: string, items: Array<{ entryId, entryTitle, label }> }>, hibpPrefixes: string[] }`
-  - *Note:* `groupHash` is a per-session salted HMAC or truncated hash so raw passwords never leave native. `hibpPrefixes` contains only unique 5-character SHA-1 prefixes.
-- `checkHibpRanges({ ranges: Array<{ prefix5: string, body: string }> }) -> { compromised: Array<{ entryId, entryTitle, label, count: number }> }`
-  - JS fetches `api.pwnedpasswords.com/range/<prefix5>` and passes the range text to native; native matches the full SHA-1 suffix in memory without ever sending passwords or full SHA-1 hashes to JS.
+  - Computes RFC 6238 code natively; never returns the TOTP secret.
+
+- `getSecurityAuditSummary() -> SecurityAuditSummaryResponse`
+  - **Request:** `{}` (none)
+  - **Unlock requirement:** Required (`NativeVaultSession.withDatabase`); rejects `"vault_locked"` when locked.
+  - **Thread behavior:** Executes synchronously under `NativeVaultSession.withDatabase` on Capacitor plugin executor thread.
+  - **Response:**
+    ```json
+    {
+      "total": 0,
+      "score": 100,
+      "safeCount": 0,
+      "issueEntryCount": 0,
+      "reusedGroupCount": 0,
+      "weak": [{ "entryId": "...", "entryTitle": "...", "label": "...", "score": 0 }],
+      "reused": [{ "entryId": "...", "entryTitle": "...", "label": "...", "shared": 2 }],
+      "breachCheckAvailable": true,
+      "breachStatus": "not_checked | clean | breached | unavailable",
+      "breachedCount": 0,
+      "unavailableCount": 0,
+      "lastAuditAt": 1700000000000
+    }
+    ```
+  - **Freshness / Snapshot Rule:** Persisted breach metadata (`breachStatus`, `breachedCount`, `unavailableCount`, `lastAuditAt`) is returned **only** when stored `dataRevision == VaultDao.currentAuditDataRevision()` **and** `authGeneration == NativeVaultSession.currentGeneration()`. Otherwise `breachStatus` resets to `"not_checked"` with counts `0` and `lastAuditAt: null`.
+  - **Zero secret exposure:** Does not return plaintext passwords, TOTP secrets, duplicate-group hashes/fingerprints, SHA-1 prefixes, SHA-1 suffixes, or full SHA-1 hashes.
+  - **Errors:** `"vault_locked"`, `"db_error"`, `"invalid_argument"`, `"not_found"`.
+
+- `runHibpBreachCheck() -> HibpCheckResponse`
+  - **Request:** `{}` (none) — invoked **only** on explicit user action (never automatically on render).
+  - **Unlock requirement:** Required; captures `(authGeneration, dataRevision)` and converts plaintext candidates to `CandidateDigest` inside `NativeVaultSession.withDatabase`. The database lock is released immediately before any HTTPS request begins, and **no** plaintext `AuditCandidate` list is retained during network I/O.
+  - **Thread & Concurrency behavior:** Runs on a dedicated background `Thread`. Enforces single-flight concurrency (`NativeHibp.coordinator`, max 1 active audit run); a concurrent second call rejects immediately with `"audit_in_progress"`.
+  - **Network behavior (100% native):** Sends **only** the first 5 uppercase hex characters of each local SHA-1 digest via HTTPS to `https://api.pwnedpasswords.com/range/<prefix5>` with `Add-Padding: true`, connect timeout `5s`, read timeout `10s`, redirects disabled, and a `1 MiB` response cap. Unique prefixes are deduplicated. Padding lines (`count == 0`) are ignored.
+  - **Cancellation & Snapshot Consistency:** Re-validates `isUnlocked`, `authGeneration`, and `VaultDao.currentAuditDataRevision()` before/after each prefix fetch and atomically inside `AuditCoordinator.tryPublish(...)`. Any lock/unlock, `authGeneration` change, password/field edit, entry/bulk deletion, or merge invalidates the run (`"vault_locked"` or `"audit_stale"`) and discards results without overwriting newer audit state. Temporary buffers are zeroized in `finally`; note that immutable JVM/ART `String` values from SQLite cursors cannot be guaranteed wiped.
+  - **Response:**
+    ```json
+    {
+      "status": "clean | breached | unavailable",
+      "checkedCount": 0,
+      "uniquePrefixCount": 0,
+      "breachedCount": 0,
+      "unavailableCount": 0,
+      "breached": [{ "entryId": "...", "entryTitle": "...", "label": "...", "count": 42 }],
+      "checkedAt": 1700000000000
+    }
+    ```
+  - **Failure semantics:** Any failed prefix fetch (offline, timeout, HTTP non-200, malformed/oversized body) sets `unavailableCount > 0` and results in `status: "unavailable"` unless a breach was already confirmed; failed requests are **never** reported as `"clean"`.
+  - **Zero secret exposure:** No password, SHA-1 prefix, SHA-1 suffix, or full SHA-1 hash is returned to the WebView or logged.
+  - **Errors:** `"vault_locked"`, `"audit_stale"`, `"audit_in_progress"`, `"hibp_failed"`.
 
 ### 3.3 Passkeys (Metadata Only — Signing is Native in `PasskeyActivity`)
 - `listPasskeys({ rpId? }) -> { passkeys: PasskeyRecord[] }` *(no `private_key_pkcs8`)*

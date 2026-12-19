@@ -215,6 +215,9 @@ object NativeMergeEngine {
             }
 
             db.rawExecSQL("COMMIT")
+            if (entriesFromRemote > 0 || entriesDeleted > 0) {
+                VaultDao.bumpAuditDataRevision()
+            }
             return MergeReport(
                 entriesFromRemote = entriesFromRemote,
                 entriesKeptLocal = entriesKeptLocal,

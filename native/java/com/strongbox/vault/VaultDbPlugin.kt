@@ -310,11 +310,21 @@ class VaultDbPlugin : Plugin() {
     @PluginMethod
     fun getSecurityAuditSummary(call: PluginCall) = runDb(call) { ex ->
         val prefs = auditPrefs()
-        val lastStatus = prefs.getString("breachStatus", NativeHibp.STATUS_NOT_CHECKED)
-            ?: NativeHibp.STATUS_NOT_CHECKED
-        val lastBreached = prefs.getInt("breachedCount", 0)
-        val lastUnavailable = prefs.getInt("unavailableCount", 0)
-        val lastAuditAt = if (prefs.contains("lastAuditAt")) prefs.getLong("lastAuditAt", 0L) else null
+        val currentRev = VaultDao.currentAuditDataRevision()
+        val currentGen = NativeVaultSession.currentGeneration()
+        val savedRev = if (prefs.contains("dataRevision")) prefs.getLong("dataRevision", -1L) else -1L
+        val savedGen = if (prefs.contains("authGeneration")) prefs.getLong("authGeneration", -1L) else -1L
+        val fresh = savedRev == currentRev && savedGen == currentGen
+
+        val lastStatus = if (fresh) {
+            prefs.getString("breachStatus", NativeHibp.STATUS_NOT_CHECKED)
+                ?: NativeHibp.STATUS_NOT_CHECKED
+        } else {
+            NativeHibp.STATUS_NOT_CHECKED
+        }
+        val lastBreached = if (fresh) prefs.getInt("breachedCount", 0) else 0
+        val lastUnavailable = if (fresh) prefs.getInt("unavailableCount", 0) else 0
+        val lastAuditAt = if (fresh && prefs.contains("lastAuditAt")) prefs.getLong("lastAuditAt", 0L) else null
 
         val summary = NativeSecurityAudit.analyze(
             candidates = VaultDao.listAuditCandidatesForNative(ex),
@@ -361,32 +371,64 @@ class VaultDbPlugin : Plugin() {
     @PluginMethod
     fun runHibpBreachCheck(call: PluginCall) {
         Thread {
+            var token: NativeHibp.RunToken? = null
             try {
-                val startGen = NativeVaultSession.currentGeneration()
-                val candidates = NativeVaultSession.withDatabase { db ->
-                    VaultDao.listAuditCandidatesForNative(VaultDao.executorFor(db))
+                // Konversi kandidat ke digest minimal di dalam lock DB; plaintext tidak pernah
+                // ditahan selama I/O jaringan HTTPS.
+                val snapshot = NativeVaultSession.withDatabase { db ->
+                    val startGen = NativeVaultSession.currentGeneration()
+                    val startRev = VaultDao.currentAuditDataRevision()
+                    val t = NativeHibp.coordinator.tryBeginRun(startGen, startRev)
+                        ?: throw IllegalStateException("audit_in_progress")
+                    token = t
+                    val digests = NativeHibp.prepareDigests(
+                        VaultDao.listAuditCandidatesForNative(VaultDao.executorFor(db))
+                    )
+                    Pair(t, digests)
                 }
-                val hibp = NativeHibp.checkCandidates(
-                    candidates = candidates,
+                val runToken = snapshot.first
+                val digests = snapshot.second
+
+                val hibp = NativeHibp.checkPreparedDigests(
+                    digests = digests,
                     isSessionValid = {
                         NativeVaultSession.isUnlocked() &&
-                            NativeVaultSession.currentGeneration() == startGen
+                            NativeVaultSession.currentGeneration() == runToken.startGen
+                    },
+                    isDataCurrent = {
+                        VaultDao.currentAuditDataRevision() == runToken.startDataRevision
                     },
                 )
-                // Verify session is still valid before persisting non-sensitive metadata.
-                if (!NativeVaultSession.isUnlocked() ||
-                    NativeVaultSession.currentGeneration() != startGen
-                ) {
-                    call.reject("vault_locked")
-                    return@Thread
+
+                val outcome = NativeHibp.coordinator.tryPublish(
+                    token = runToken,
+                    isUnlocked = NativeVaultSession.isUnlocked(),
+                    currentGen = NativeVaultSession.currentGeneration(),
+                    currentDataRevision = VaultDao.currentAuditDataRevision(),
+                    onPublish = {
+                        auditPrefs().edit()
+                            .putString("breachStatus", hibp.status)
+                            .putInt("breachedCount", hibp.breachedCount)
+                            .putInt("unavailableCount", hibp.unavailableCount)
+                            .putInt("checkedCount", hibp.checkedCount)
+                            .putLong("lastAuditAt", hibp.checkedAt)
+                            .putLong("dataRevision", runToken.startDataRevision)
+                            .putLong("authGeneration", runToken.startGen)
+                            .apply()
+                    },
+                )
+                when (outcome) {
+                    NativeHibp.PublishOutcome.STALE_SESSION -> {
+                        call.reject("vault_locked")
+                        return@Thread
+                    }
+                    NativeHibp.PublishOutcome.STALE_DATA,
+                    NativeHibp.PublishOutcome.STALE_RUN -> {
+                        call.reject("audit_stale")
+                        return@Thread
+                    }
+                    NativeHibp.PublishOutcome.PUBLISHED -> Unit
                 }
-                auditPrefs().edit()
-                    .putString("breachStatus", hibp.status)
-                    .putInt("breachedCount", hibp.breachedCount)
-                    .putInt("unavailableCount", hibp.unavailableCount)
-                    .putInt("checkedCount", hibp.checkedCount)
-                    .putLong("lastAuditAt", hibp.checkedAt)
-                    .apply()
 
                 val breachedArr = JSArray()
                 for (b in hibp.breached) {
@@ -412,8 +454,18 @@ class VaultDbPlugin : Plugin() {
                 call.reject("vault_locked")
             } catch (_: NativeHibp.SessionInvalidatedException) {
                 call.reject("vault_locked")
+            } catch (_: NativeHibp.StaleAuditException) {
+                call.reject("audit_stale")
+            } catch (e: IllegalStateException) {
+                if (e.message == "audit_in_progress") {
+                    call.reject("audit_in_progress")
+                } else {
+                    call.reject("hibp_failed")
+                }
             } catch (_: Exception) {
                 call.reject("hibp_failed")
+            } finally {
+                token?.let { NativeHibp.coordinator.finishRun(it) }
             }
         }.start()
     }

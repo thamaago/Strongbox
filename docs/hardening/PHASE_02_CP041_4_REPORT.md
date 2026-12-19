@@ -153,3 +153,45 @@ git revert --no-commit HEAD
 ```
 
 Tidak ada perubahan skema database maupun format kriptografi pada checkpoint ini.
+
+---
+
+## 12. CP-041.4 Final Remediation (P1-01 & P1-02)
+
+### P1-01 — Reconcile API Contract
+- Memperbarui `docs/hardening/PHASE_02_API_CONTRACT.md` agar 100% sesuai implementasi aktual `getSecurityAuditSummary()` dan `runHibpBreachCheck()`.
+- Menghapus seluruh referensi usang: `checkHibpRanges()`, pengambilan range HIBP di JavaScript, dan `hibpPrefixes`.
+- Mendokumentasikan kontrak request/response eksak, nilai status, error code (`vault_locked`, `audit_stale`, `audit_in_progress`, `hibp_failed`), syarat unlock, perilaku thread & konkurensi, aturan pembatalan/snapshot, serta batas minimasi secret (tidak ada password, SHA-1 prefix, suffix, atau full hash ke WebView).
+
+### P1-02 — HIBP Secret Lifetime, Snapshot Consistency & Concurrency
+1. **Minimasi Lifetime Plaintext (`NativeHibp.kt`):**
+   - Menghapus `CandidateHash(candidate: AuditCandidate, ...)` yang sebelumnya menahan referensi `AuditCandidate` berisi password plaintext selama I/O jaringan.
+   - Mengganti dengan `CandidateDigest(entryId, entryTitle, label, prefix, suffix)` (dengan `toString()` disamarkan) yang dibuat oleh `prepareDigests(...)` **di dalam** blok `NativeVaultSession.withDatabase` sebelum I/O jaringan dimulai.
+   - `prefixResults` dibersihkan di blok `finally`; buffer mutable `bytes`, `hash`, `chars` tetap di-zeroize di `finally`.
+   - Tidak ada klaim bahwa `String` JVM/ART immutable dapat dihapus secara aman.
+2. **Konsistensi Snapshot (`VaultDao.kt`, `NativeMergeEngine.kt`, `VaultDbPlugin.kt`):**
+   - Menambahkan penghitung revisi `AtomicLong auditDataRevision` pada `VaultDao` yang dinaikkan setiap `saveEntry`, `deleteEntry`, `bulkDeleteEntries`, serta `NativeMergeEngine` (saat entri berubah).
+   - `runHibpBreachCheck()` menyimpan `(startGen, startDataRevision)` saat snapshot dan memvalidasi ulang `isUnlocked`, `authGeneration`, serta `auditDataRevision` sebelum/sesudah setiap request prefix dan secara atomik di `AuditCoordinator.tryPublish(...)`.
+   - Jika data atau sesi berubah di tengah proses, hasil dibuang (`audit_stale` / `vault_locked`) tanpa menimpa status terbaru.
+   - `getSecurityAuditSummary()` mereset `breachStatus` ke `not_checked` apabila `dataRevision` atau `authGeneration` yang tersimpan tidak cocok dengan kondisi saat ini.
+3. **Konkurensi Single-Flight (`NativeHibp.AuditCoordinator`):**
+   - Membatasi maksimum 1 audit HIBP aktif (`inFlight` `AtomicBoolean`); permintaan kedua paralel ditolak dengan `audit_in_progress`.
+   - `runId` monotonik mencegah run lama menimpa hasil run baru yang sudah terbit (`STALE_RUN`).
+   - Slot `inFlight` selalu dilepas di blok `finally`.
+
+### Hasil Verifikasi Final Remediation
+
+| Pemeriksaan | Status | Hasil |
+|---|---|---|
+| `npm run typecheck` | PASS | 0 error |
+| `npm test` (Vitest) | PASS | 10 files, **137 passed**, 1 skipped (`importXml.test.ts`) |
+| `npm run build` | PASS | Vite production build sukses |
+| `npx cap sync android` + `apply-native.mjs` | PASS | Tersalin bersih |
+| `./gradlew testDebugUnitTest --no-daemon` | PASS | **69/69 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 13/13) |
+| `./gradlew testReleaseUnitTest --no-daemon` | PASS | **69/69 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 13/13) |
+| `./gradlew assembleDebug --no-daemon` | PASS | APK debug berhasil dibangun |
+| `./gradlew bundleRelease --no-daemon` | PASS | AAB release lokal (unsigned) berhasil dibangun |
+| Static secret-boundary scan | PASS | 0 referensi kode aktif ke `checkHibpRanges`, `hibpPrefixes`, `sqlcipherKeyHex`, `rekeyToHex`, `openKeyHex`, `listAuditFieldsLegacy`, `SqlCipherPlugin`, `getBreachStatus` |
+| `connectedDebugAndroidTest` | **NOT RUN** | Tidak ada emulator/perangkat terhubung |
+| GitHub Actions remote | **NOT RUN** | Commit belum di-push |
+

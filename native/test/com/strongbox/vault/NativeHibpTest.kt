@@ -2,6 +2,8 @@ package com.strongbox.vault
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,6 +20,26 @@ class NativeHibpTest {
     }
 
     @Test
+    fun candidateDigestDoesNotRetainPlaintextReferenceOrExposeHashes() {
+        val secret = "SuperSecret!9xQ2#mZ"
+        val digests = NativeHibp.prepareDigests(
+            listOf(NativeSecurityAudit.AuditCandidate("e1", "Bank", "Password", secret))
+        )
+        assertEquals(1, digests.size)
+        val d = digests[0]
+
+        // Pastikan class CandidateDigest tidak menyimpan field AuditCandidate / value plaintext.
+        val fields = d.javaClass.declaredFields.map { it.type to it.name }
+        assertFalse(fields.any { it.first == NativeSecurityAudit.AuditCandidate::class.java })
+        assertFalse(fields.any { it.second == "value" || it.second == "candidate" })
+
+        val s = d.toString()
+        assertFalse(s.contains(secret))
+        assertFalse(s.contains(d.prefix))
+        assertFalse(s.contains(d.suffix))
+    }
+
+    @Test
     fun sendsOnlyFiveCharPrefixDeduplicatesAndDetectsBreach() {
         val sentPrefixes = mutableListOf<String>()
         val result = NativeHibp.checkCandidates(
@@ -27,7 +49,6 @@ class NativeHibpTest {
             ),
             fetcher = { prefix ->
                 sentPrefixes.add(prefix)
-                // Sertakan entri padding (count 0) dan sufiks asli.
                 "00000000000000000000000000000000000:0\n$pwSuffix:42\n"
             },
             nowProvider = { 123456L },
@@ -43,7 +64,6 @@ class NativeHibpTest {
         assertEquals(42, result.breached[0].count)
         assertEquals(123456L, result.checkedAt)
 
-        // Tidak boleh ada password, hash penuh, sufiks, atau prefix dalam respons.
         val serialized = result.toString()
         assertFalse(serialized.contains("password"))
         assertFalse(serialized.contains(pwHash))
@@ -96,24 +116,135 @@ class NativeHibpTest {
     }
 
     @Test
-    fun sessionInvalidationMidScanAbortsCleanly() {
-        var calls = 0
+    fun passwordEditedDuringHibpDiscardsStaleResult() {
+        val startRev = VaultDao.currentAuditDataRevision()
+        val digests = NativeHibp.prepareDigests(
+            listOf(NativeSecurityAudit.AuditCandidate("e1", "Bank", "Password", "Alpha!9xQ2#mZ"))
+        )
+        try {
+            NativeHibp.checkPreparedDigests(
+                digests = digests,
+                fetcher = {
+                    // Simulasikan edit password yang menaikkan revisi data di tengah request.
+                    VaultDao.bumpAuditDataRevision()
+                    "00000000000000000000000000000000000:0\n"
+                },
+                isDataCurrent = { VaultDao.currentAuditDataRevision() == startRev },
+            )
+            assertTrue("Expected StaleAuditException after password edit", false)
+        } catch (_: NativeHibp.StaleAuditException) {
+            // Expected.
+        }
+    }
+
+    @Test
+    fun entryDeletedDuringHibpDiscardsStaleResult() {
+        val coord = NativeHibp.AuditCoordinator()
+        val revBefore = VaultDao.currentAuditDataRevision()
+        val token = coord.tryBeginRun(startGen = 1L, startDataRevision = revBefore)
+        assertNotNull(token)
+        try {
+            // Simulasikan penghapusan entri yang menaikkan revisi data.
+            VaultDao.bumpAuditDataRevision()
+            var published = false
+            val outcome = coord.tryPublish(
+                token = token!!,
+                isUnlocked = true,
+                currentGen = 1L,
+                currentDataRevision = VaultDao.currentAuditDataRevision(),
+                onPublish = { published = true },
+            )
+            assertEquals(NativeHibp.PublishOutcome.STALE_DATA, outcome)
+            assertFalse(published)
+        } finally {
+            coord.finishRun(token!!)
+        }
+    }
+
+    @Test
+    fun vaultLockedDuringHibpAbortsCleanly() {
+        var unlocked = true
         try {
             NativeHibp.checkCandidates(
                 candidates = listOf(
                     NativeSecurityAudit.AuditCandidate("e1", "A", "Password", "Alpha!9xQ2#mZ"),
-                    NativeSecurityAudit.AuditCandidate("e2", "B", "Password", "Beta!4kL8@wN"),
                 ),
                 fetcher = {
-                    calls++
+                    unlocked = false
                     "00000000000000000000000000000000000:0\n"
                 },
-                isSessionValid = { calls == 0 },
+                isSessionValid = { unlocked },
             )
-            assertTrue("Expected SessionInvalidatedException", false)
+            assertTrue("Expected SessionInvalidatedException on lock", false)
         } catch (_: NativeHibp.SessionInvalidatedException) {
-            // Expected: aborted without returning partial results.
+            // Expected.
         }
+    }
+
+    @Test
+    fun sessionGenerationChangeDuringHibpRejectsPublish() {
+        val coord = NativeHibp.AuditCoordinator()
+        val token = coord.tryBeginRun(startGen = 10L, startDataRevision = 5L)!!
+        try {
+            var published = false
+            val outcome = coord.tryPublish(
+                token = token,
+                isUnlocked = true,
+                currentGen = 11L, // lock + unlock menaikkan authGeneration
+                currentDataRevision = 5L,
+                onPublish = { published = true },
+            )
+            assertEquals(NativeHibp.PublishOutcome.STALE_SESSION, outcome)
+            assertFalse(published)
+        } finally {
+            coord.finishRun(token)
+        }
+    }
+
+    @Test
+    fun twoConcurrentHibpRequestsEnforceSingleFlight() {
+        val coord = NativeHibp.AuditCoordinator()
+        val first = coord.tryBeginRun(startGen = 1L, startDataRevision = 0L)
+        assertNotNull(first)
+        assertTrue(coord.isRunning())
+
+        val second = coord.tryBeginRun(startGen = 1L, startDataRevision = 0L)
+        assertNull(second)
+
+        coord.finishRun(first!!)
+        assertFalse(coord.isRunning())
+
+        val third = coord.tryBeginRun(startGen = 1L, startDataRevision = 0L)
+        assertNotNull(third)
+        coord.finishRun(third!!)
+    }
+
+    @Test
+    fun staleRunCannotOverwriteNewerPublishedResult() {
+        val coord = NativeHibp.AuditCoordinator()
+        val older = coord.beginRunForTest(startGen = 1L, startDataRevision = 5L)
+        val newer = coord.beginRunForTest(startGen = 1L, startDataRevision = 5L)
+
+        var publishedTag = "none"
+        val newerOutcome = coord.tryPublish(
+            token = newer,
+            isUnlocked = true,
+            currentGen = 1L,
+            currentDataRevision = 5L,
+            onPublish = { publishedTag = "newer" },
+        )
+        assertEquals(NativeHibp.PublishOutcome.PUBLISHED, newerOutcome)
+        assertEquals("newer", publishedTag)
+
+        val olderOutcome = coord.tryPublish(
+            token = older,
+            isUnlocked = true,
+            currentGen = 1L,
+            currentDataRevision = 5L,
+            onPublish = { publishedTag = "older" },
+        )
+        assertEquals(NativeHibp.PublishOutcome.STALE_RUN, olderOutcome)
+        assertEquals("newer", publishedTag)
     }
 
     @Test
