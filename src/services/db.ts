@@ -1,10 +1,13 @@
 import { registerPlugin } from '@capacitor/core';
 
 /**
- * Antarmuka TypeScript terstruktur untuk plugin native `VaultDb` (CP-041.2).
+ * Antarmuka TypeScript terstruktur untuk plugin native `VaultDb` (CP-041.2 Remediasi).
  *
- * Menggantikan jembatan SQL generik (`SqlCipher.execute` / `SqlCipher.query`).
- * Tidak ada metode eksekusi SQL mentah atau eksposur kunci DEK/private key.
+ * - Tidak ada jembatan SQL generik (`execute`/`query`).
+ * - Seluruh audit kekuatan/duplikat berjalan native (`getSecurityAuditSummary`).
+ * - Tidak ada `path` eksternal pada `mergeRemoteVault`.
+ * - TOTP dihitung native (`getTotpCode`) tanpa mengembalikan secret.
+ * - Salin field rahasia langsung ke ClipboardManager native (`copyFieldToClipboard`).
  */
 
 export type FieldKind = 'text' | 'totp';
@@ -80,17 +83,41 @@ export interface MergeReportRecord {
   passkeysDeleted: number;
 }
 
-export interface AuditFieldRecord {
+export interface TotpCodeResponse {
+  code: string;
+  period: number;
+  remainingSeconds: number;
+  digits: number;
+}
+
+export interface AuditWeakItem {
   entryId: string;
   entryTitle: string;
   label: string;
-  value: string;
+  score: number;
+}
+
+export interface AuditReusedItem {
+  entryId: string;
+  entryTitle: string;
+  label: string;
+  shared: number;
+}
+
+export interface SecurityAuditSummaryResponse {
+  total: number;
+  score: number;
+  safeCount: number;
+  issueEntryCount: number;
+  weak: AuditWeakItem[];
+  reused: AuditReusedItem[];
+  breachCheckAvailable: boolean;
 }
 
 export interface VaultDbPlugin {
   isOpen(): Promise<{ open: boolean }>;
   flush(): Promise<{ ok: true }>;
-  mergeRemoteVault(opts: { path: string }): Promise<MergeReportRecord>;
+  mergeRemoteVault(): Promise<MergeReportRecord>;
 
   listGroups(): Promise<{ groups: GroupRecord[] }>;
   listGroupsWithCounts(): Promise<{ groups: GroupCountRecord[] }>;
@@ -103,6 +130,9 @@ export interface VaultDbPlugin {
   searchEntries(opts: { term: string }): Promise<{ entries: EntryRecord[] }>;
   getEntry(opts: { id: string }): Promise<{ entry: EntryWithMaskedFieldsRecord | null }>;
   revealField(opts: { entryId: string; fieldId: string }): Promise<{ value: string }>;
+  copyFieldToClipboard(opts: { entryId: string; fieldId: string; clearAfterMs?: number }): Promise<{ ok: true }>;
+  getTotpCode(opts: { entryId: string; fieldId: string; timestampMs?: number }): Promise<TotpCodeResponse>;
+  getSecurityAuditSummary(): Promise<SecurityAuditSummaryResponse>;
   saveEntry(opts: {
     id?: string;
     groupId: string;
@@ -116,9 +146,6 @@ export interface VaultDbPlugin {
   setFavorite(opts: { id: string; favorite: boolean }): Promise<{ ok: true }>;
   bulkMoveEntries(opts: { ids: string[]; groupId: string }): Promise<{ ok: true }>;
   bulkDeleteEntries(opts: { ids: string[] }): Promise<{ ok: true }>;
-
-  /** @deprecated Akan diganti di CP-041.4 oleh getSecurityAuditSummary() native. */
-  listAuditFieldsLegacy(): Promise<{ items: AuditFieldRecord[] }>;
 
   listPasskeys(opts?: { rpId?: string }): Promise<{ passkeys: PasskeyMetaRecord[] }>;
   findPasskeyByCredentialId(opts: { credentialId: string }): Promise<{ passkey: PasskeyMetaRecord | null }>;

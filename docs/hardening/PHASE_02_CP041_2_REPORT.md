@@ -1,95 +1,71 @@
-# CP-041.2 — `VaultDao`, Structured Native Database API & Generic SQL Removal
+# CP-041.2 — `VaultDao`, Structured Native Database API & Remediation Report
 
-**Checkpoint:** `CP-041.2`  
+**Checkpoint:** `CP-041.2` + `CP-041.2 Remediation`  
 **Date:** 2026-12-19  
 **Branch:** `hardening/pre-release-recovery`  
-**Commit Message:** `feat(security): CP-041.2 replace generic SQL bridge with VaultDao`
+**Remediation Commit Message:** `fix(security): close CP-041.2 secret exposure gaps`
 
 ---
 
-## 1. Summary of Implementation
+## 1. Summary of Remediation
 
-Replaced the generic SQL bridge (`SqlCipherPlugin.kt`, `SqlCipher.execute`, `SqlCipher.query`) with a structured, parameterized, unlock-gated native database layer (`VaultDao.kt`, `NativeMergeEngine.kt`, `VaultDbPlugin.kt`). All database operations run through `NativeVaultSession.withDatabase`. Secret fields are masked by default on `getEntry()`, explicit reveal requires `revealField(entryId, fieldId)`, and bulk operations run inside atomic SQLite transactions.
+Closed all secret-exposure contract gaps identified in CP-041.2 without rewriting the architecture or beginning CP-041.3:
 
----
-
-## 2. Complete Changed-File Inventory
-
-| File | Change |
-|---|---|
-| `native/java/com/strongbox/vault/VaultDao.kt` | **Added.** Structured, parameterized DAO for groups, entries, favorites, masked/revealed fields, bulk move/delete, passkey metadata/delete, and legacy audit candidates (marked `@deprecated` for CP-041.4). |
-| `native/java/com/strongbox/vault/NativeMergeEngine.kt` | **Added.** Native LWW + tombstone + passkey sync merge engine executed through `NativeVaultSession`. |
-| `native/java/com/strongbox/vault/VaultDbPlugin.kt` | **Added.** Narrow Capacitor plugin exposing `VaultDao` and `NativeMergeEngine` with sanitized errors (`vault_locked`, `invalid_argument`, `not_found`, `db_error`, `merge_failed`). |
-| `native/java/com/strongbox/vault/SqlCipherPlugin.kt` | **Deleted.** Generic SQL plugin removed completely. |
-| `native/java/com/strongbox/vault/MainActivity.kt` | **Modified.** Registered `VaultDbPlugin` instead of `SqlCipherPlugin`. |
-| `src/services/db.ts` | **Modified.** Replaced `SqlCipherPlugin` (`execute`/`query`) with structured `VaultDbPlugin` / `VaultDb`. |
-| `src/services/VaultRepository.ts` | **Modified.** Migrated all CRUD, search, favorites, bulk, reveal, and legacy audit calls to `VaultDb`; removed raw SQL and `findForSource()`. |
-| `src/services/mergeSync.ts` | **Modified.** Delegated sync merge to `VaultDb.mergeRemoteVault({ path })`. |
-| `src/services/passkeyRepository.ts` | **Modified.** Migrated metadata/count/delete to `VaultDb`; withheld `register()` / `signWith()` pending CP-041 WebAuthn protocol approval (no `private_key_pkcs8` exposed). |
-| `src/services/VaultService.ts` | **Modified.** Switched `Db.flush()` to `VaultDb.flush()` and `closeDatabase()` to `VaultCrypto.lock()`. |
-| `src/ui/Dashboard.tsx` | **Modified.** Updated `copyEntryPassword` to call `VaultRepository.revealField` when a field is masked. |
-| `src/ui/EntryEditor.tsx` | **Modified.** Updated to render masked secret fields (`value: null, hasValue: true`), call `revealField` explicitly on reveal/copy/TOTP, guard `estimateStrength` when masked, and preserve unchanged secrets via `preserveExisting: true`. |
-| `native/test/com/strongbox/vault/VaultDaoTest.kt` | **Added.** 6 JVM unit tests covering masked `getEntry`, `revealField`, `preserveExisting` save, search/favorites, invalid ID/missing group rejection, bulk delete rollback, and passkey metadata isolation. |
-| `tests/vaultDbBoundary.test.ts` | **Added.** 6 Vitest security boundary tests verifying removal of `SqlCipherPlugin`, `execute`/`query`, raw SQL in TS, and key fields. |
-| `docs/hardening/PHASE_02_CP041_2_REPORT.md` | **Added.** This checkpoint report. |
+- **Native TOTP (`getTotpCode`)**: Added `NativeTotp.kt` (RFC 6238 SHA-1/SHA-256/SHA-512, raw Base32 + `otpauth://totp/...` URI parsing, buffer zeroization). `VaultDbPlugin.getTotpCode` returns **only** `{ code, period, remainingSeconds, digits }`. Updated `EntryEditor.tsx` (`TotpCode` & `copyTotp`) to use native `getTotpCode` without calling `revealField()`.
+- **Native Clipboard (`copyFieldToClipboard`)**: Added `NativeClipboard.kt` writing directly to Android `ClipboardManager` with `EXTRA_IS_SENSITIVE = true` and fingerprint/token-guarded auto-clear (stores monotonic `copyToken` + SHA-256 fingerprint, never plaintext). `VaultDbPlugin.copyFieldToClipboard` returns **only** `{ ok: true }`. Updated `Dashboard.tsx` and `EntryEditor.tsx` to copy secret fields natively.
+- **Removed Plaintext Bulk Audit Exposure**: Completely deleted `listAuditFieldsLegacy()` from `VaultDao.kt`, `VaultDbPlugin.kt`, `src/services/db.ts`, and `src/services/VaultRepository.ts`. Added `NativeSecurityAudit.kt` returning **metadata only** (`total`, `score`, `safeCount`, `issueEntryCount`, `weak`, `reused`, `breachCheckAvailable: false`). Updated `AuditScreen.tsx` to show weak/reused metadata and clearly disable HIBP breach checking until CP-041.4 implements native hash-prefix verification.
+- **Merge Path Validation**: Removed the `path` parameter from `mergeRemoteVault()` in both TypeScript and Kotlin. `VaultDbPlugin.mergeRemoteVault` actively rejects any call with a `path` option (`path_not_allowed`). `NativeMergeEngine.mergeRemoteIntoLocal(context)` enforces canonical path validation strictly to internal `filesDir/merge/remote.db` and locks the session if `DETACH` fails.
 
 ---
 
-## 3. `VaultDao` API Inventory
+## 2. Updated API Inventory (`VaultDbPlugin`)
 
-- **Groups:** `listGroups`, `listGroupsWithCounts`, `createGroup`, `renameGroup`, `deleteGroup(id, reassignToId)` (atomic transaction + `deleted_groups` tombstone).
-- **Entries & Fields:** `listEntries(groupId?)`, `listFavorites()`, `searchEntries(term)`, `getEntryMasked(id)`, `revealField(entryId, fieldId)`, `setFavorite(id, favorite)`, `saveEntry(input)` (atomic transaction + `preserveExisting`), `deleteEntry(id)` (atomic transaction + `deleted_entries` tombstone).
-- **Bulk:** `bulkMoveEntries(ids, groupId)`, `bulkDeleteEntries(ids)` (atomic transactions + tombstones).
-- **Audit (temporary):** `listAuditFieldsLegacy()` (`@deprecated` — to be replaced in CP-041.4 by native duplicate/HIBP summary).
-- **Passkeys (metadata only):** `listPasskeys(rpId?)`, `findPasskeyByCredentialId(credentialId)`, `countPasskeys()`, `deletePasskey(id)` (atomic transaction + `deleted_passkeys` tombstone).
-
----
-
-## 4. `VaultDbPlugin` API Inventory
-
-`isOpen`, `flush`, `mergeRemoteVault`, `listGroups`, `listGroupsWithCounts`, `createGroup`, `renameGroup`, `deleteGroup`, `listEntries`, `listFavorites`, `searchEntries`, `getEntry`, `revealField`, `saveEntry`, `deleteEntry`, `setFavorite`, `bulkMoveEntries`, `bulkDeleteEntries`, `listAuditFieldsLegacy`, `listPasskeys`, `findPasskeyByCredentialId`, `countPasskeys`, `deletePasskey`.
+- **Lifecycle / Sync:** `isOpen`, `flush`, `mergeRemoteVault()` *(no `path` parameter)*
+- **Groups:** `listGroups`, `listGroupsWithCounts`, `createGroup`, `renameGroup`, `deleteGroup`
+- **Entries & Fields:** `listEntries`, `listFavorites`, `searchEntries`, `getEntry` *(masked)*, `revealField` *(explicit user action only)*, `copyFieldToClipboard`, `getTotpCode`, `saveEntry`, `deleteEntry`, `setFavorite`, `bulkMoveEntries`, `bulkDeleteEntries`
+- **Audit:** `getSecurityAuditSummary` *(metadata only; `listAuditFieldsLegacy` deleted)*
+- **Passkeys (metadata only):** `listPasskeys`, `findPasskeyByCredentialId`, `countPasskeys`, `deletePasskey`
 
 ---
 
-## 5. Generic SQL Removal & Security Boundary Evidence
+## 3. Data-Flow Verification
 
-- `native/java/com/strongbox/vault/SqlCipherPlugin.kt`: **Deleted**.
-- `rg -n "SqlCipher|openKeyHex|sqlcipherKeyHex|rekeyToHex|execute\(|query\(" src/ native/java/com/strongbox/vault/VaultCryptoPlugin.kt native/java/com/strongbox/vault/VaultDbPlugin.kt native/java/com/strongbox/vault/MainActivity.kt`: **0 code references** (only 5 documentation comment lines).
-- Parameterized SQL remains strictly inside `VaultDao.kt` and `NativeMergeEngine.kt` (native TCB only), always executed through `NativeVaultSession.withDatabase`.
+| Flow | Data Returning Over Capacitor Bridge | Plaintext Secret Exposure |
+|---|---|---|
+| `getTotpCode({ entryId, fieldId, timestampMs? })` | `{ code, period, remainingSeconds, digits }` | **None** (TOTP secret stays native) |
+| `copyFieldToClipboard({ entryId, fieldId, clearAfterMs? })` | `{ ok: true }` | **None** (copied directly via Android `ClipboardManager` + `EXTRA_IS_SENSITIVE`) |
+| `getSecurityAuditSummary()` | `{ total, score, safeCount, issueEntryCount, weak, reused, breachCheckAvailable: false }` | **None** (weak/reused computed natively) |
+| `mergeRemoteVault()` | `MergeReport` counts only | **None** (WebView cannot pass arbitrary paths) |
 
 ---
 
-## 6. Test & Build Results (Actual Counts)
+## 4. Test & Build Results (Actual Counts)
 
-| Check | Status | Actual Count / Result |
+| Check | Status | Actual Result |
 |---|---|---|
 | `npm run typecheck` | **PASS** | 0 errors |
-| `npm test` (`vitest run`) | **PASS** | 10 test files, **133 passed**, 1 skipped (`importXml.test.ts`), 0 failed |
+| `npm test` (`vitest run`) | **PASS** | 10 test files, **135 passed**, 1 skipped (`importXml.test.ts`), 0 failed |
 | `npm run build` | **PASS** | `dist/` built cleanly |
 | `npx cap sync android && node scripts/apply-native.mjs` | **PASS** | Synced cleanly |
-| `./gradlew testDebugUnitTest --no-daemon` | **PASS** | `FieldClassifierTest` **8/8**, `NativeVaultSessionConcurrencyTest` **4/4**, `VaultDaoTest` **6/6**, `ExampleUnitTest` **1/1** (**19/19 passed**, 0 skipped) |
-| `./gradlew testReleaseUnitTest --no-daemon` | **PASS** | `FieldClassifierTest` **8/8**, `NativeVaultSessionConcurrencyTest` **4/4**, `VaultDaoTest` **6/6**, `ExampleUnitTest` **1/1** (**19/19 passed**, 0 skipped) |
+| `./gradlew testDebugUnitTest --no-daemon` | **PASS** | **28/28 passed** (0 skipped): `ClipboardClearPolicyTest` 1/1, `FieldClassifierTest` 8/8, `MergePathValidationTest` 1/1, `NativeSecurityAuditTest` 2/2, `NativeTotpTest` 5/5, `NativeVaultSessionConcurrencyTest` 4/4, `VaultDaoTest` 6/6, `ExampleUnitTest` 1/1 |
+| `./gradlew testReleaseUnitTest --no-daemon` | **PASS** | **28/28 passed** (0 skipped): exact same 8 suites |
 | `./gradlew assembleDebug --no-daemon` | **PASS** | `app-debug.apk` built cleanly |
 | `./gradlew bundleRelease --no-daemon` | **PASS (unsigned)** | `app-release.aab` built cleanly (unsigned local build) |
+| Static scan (`listAuditFieldsLegacy`, `listSecretFields`, `openKeyHex`, `sqlcipherKeyHex`, `rekeyToHex`) | **PASS** | **0 code references** (only documentation comments and internal `NativeVaultSession`/`VaultDao` SQLCipher helper class names) |
+| Android SQLCipher instrumentation tests (real encrypted DB) | **NOT RUN** | Requires Android emulator/physical device with native `.so`; JVM tests above use `FakeDbExecutor` / pure Kotlin helpers |
 | GitHub Actions (remote) | **NOT VERIFIED** | Branch not pushed |
 
 ---
 
-## 7. Backward Compatibility Assessment
+## 5. Remaining Risks & Limitations
 
-- Existing v3+ SQLCipher vaults, v1..v5 schema, recovery keys, biometric unlock, Autofill (`UnlockAndFillActivity` / `SaveCredentialActivity`), and `.strongbox` backups are fully preserved.
-- `LocalBackupPlugin.kt` was **not** modified (migration journal and WAL-safe backup snapshots remain in CP-041.3).
-
----
-
-## 8. Known Risks & Unresolved Issues
-
-1. `listAuditFieldsLegacy()` remains temporarily for `AuditScreen` until CP-041.4 replaces it with native duplicate detection + HIBP k-anonymity preparation.
-2. `PasskeyRepository.register()` / `signWith()` throw `native_webauthn_pending_protocol_approval` until WebAuthn protocol decisions (`BE`/`BS` per-credential, multi-device counter) are finalized and approved.
-3. `VaultDaoTest` validates SQL/transaction logic against a JVM `FakeDbExecutor`; real SQLCipher instrumentation tests on an Android device/emulator are still needed.
+1. **Device Instrumentation Tests Pending:** `VaultDaoTest`, `NativeVaultSessionConcurrencyTest`, `ClipboardClearPolicyTest`, and `MergePathValidationTest` are JVM unit tests; real encrypted SQLCipher `androidTest` execution requires an Android device/emulator.
+2. **HIBP Breach Check Temporarily Disabled:** Intentionally disabled in `AuditScreen.tsx` (`breachCheckAvailable: false`) until CP-041.4 implements native SHA-1 prefix preparation and suffix matching.
+3. **Passkey Registration / Signing Withheld:** `PasskeyRepository.register()` and `signWith()` remain gated pending WebAuthn protocol decision approval (`BE`/`BS` per-credential and multi-device counter).
+4. **CP-041.3 Not Started:** Crash-safe v2 migration journal and WAL-safe backup snapshot verification remain deferred to CP-041.3.
 
 ---
 
-## 9. Rollback Procedure
+## 6. Rollback Procedure
 
-Revert the CP-041.2 commit (`git revert <commit-sha>`) on `hardening/pre-release-recovery` and re-run `npx cap sync android && node scripts/apply-native.mjs`.
+Revert the remediation commit (`git revert <commit-sha>`) on `hardening/pre-release-recovery` and re-run `npx cap sync android && node scripts/apply-native.mjs`.

@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { analyzeVault, getBreachStatus, setBreachStatus, AuditStats, SecretRow, BreachStatus } from '../services/auditStats';
-import { checkMany } from '../services/breachCheck';
+import { analyzeVault, getBreachStatus, AuditStats, AuditIssueItem, BreachStatus } from '../services/auditStats';
 import { useT } from '../i18n/i18n';
 import { Icon, Empty } from './kit';
 
-type Issue = SecretRow & { kind: 'weak' | 'reused' | 'breached'; extra?: number };
+type Issue = AuditIssueItem & { kind: 'weak' | 'reused' | 'breached'; extra?: number };
 
-export function AuditScreen({ onFix, onOpenEntry, onStatsChanged }: {
+export function AuditScreen({ onFix, onOpenEntry }: {
   onFix: (id: string) => void;
   onOpenEntry: (id: string) => void;
   onStatsChanged?: () => void;
@@ -14,9 +13,6 @@ export function AuditScreen({ onFix, onOpenEntry, onStatsChanged }: {
   const { t } = useT();
   const [stats, setStats] = useState<AuditStats | null>(null);
   const [breach, setBreach] = useState<BreachStatus | null>(null);
-  const [breachHits, setBreachHits] = useState<Issue[]>([]);
-  const [checking, setChecking] = useState<{ done: number; total: number } | null>(null);
-  const [offline, setOffline] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -24,26 +20,6 @@ export function AuditScreen({ onFix, onOpenEntry, onStatsChanged }: {
       setBreach(await getBreachStatus());
     })();
   }, []);
-
-  async function runBreachCheck() {
-    if (!stats || stats.rows.length === 0) return;
-    setOffline(false);
-    setChecking({ done: 0, total: 0 });
-    try {
-      const map = await checkMany(stats.rows.map((r) => r.value),
-        (done, total) => setChecking({ done, total }));
-      if (map.size === 0) { setOffline(true); setChecking(null); return; }
-      const hits: Issue[] = stats.rows
-        .filter((r) => map.get(r.value)?.breached)
-        .map((r) => ({ ...r, kind: 'breached', extra: map.get(r.value)!.count }));
-      setBreachHits(hits);
-      const st = { time: Date.now(), found: hits.length, checked: map.size };
-      await setBreachStatus(st);
-      setBreach(st);
-      onStatsChanged?.();
-    } catch { setOffline(true); }
-    finally { setChecking(null); }
-  }
 
   if (!stats) return (
     <><header className="topbar"><div className="brand" style={{ padding: '0 4px' }}>
@@ -54,7 +30,6 @@ export function AuditScreen({ onFix, onOpenEntry, onStatsChanged }: {
   const issues: Issue[] = [
     ...stats.weak.map((r) => ({ ...r, kind: 'weak' as const })),
     ...stats.reused.map((r) => ({ ...r, kind: 'reused' as const, extra: r.shared })),
-    ...breachHits,
   ];
   const score = stats.score;
   const ringColor = score >= 80 ? 'var(--good)' : score >= 50 ? '#D9A556' : 'var(--alert)';
@@ -121,40 +96,28 @@ export function AuditScreen({ onFix, onOpenEntry, onStatsChanged }: {
               </div>
             </div>
 
-            {/* kebocoran data — kartu status pasif */}
+            {/* kebocoran data — dinonaktifkan sementara hingga CP-041.4 HIBP prefix native */}
             <div className="stack" style={{ gap: 0 }}>
               <span className="section-label">{t('audit.sec.breach')}</span>
               <div className="panel">
-                {checking ? (
-                  <div className="stack" style={{ gap: 10, padding: 16 }}>
-                    <span className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
-                      {t('audit.breachProgress', { done: checking.done, total: checking.total || '…' })}
-                    </span>
-                    <div className="bar"><span style={{
-                      width: checking.total ? `${Math.round((checking.done / checking.total) * 100)}%` : '10%',
-                      background: 'var(--brass)' }} /></div>
+                <div className="entry" aria-disabled="true" style={{ opacity: 0.75 }}>
+                  <div className="tile" style={{
+                    background: 'rgba(136,143,156,.14)',
+                    color: 'var(--mist)' }}>
+                    <Icon name="shield" size={20} />
                   </div>
-                ) : (
-                  <div className="entry" onClick={() => void runBreachCheck()}>
-                    <div className="tile" style={{
-                      background: breach && breach.found > 0 ? 'rgba(219,115,89,.12)' : 'rgba(111,181,138,.14)',
-                      color: breach && breach.found > 0 ? 'var(--alert)' : 'var(--good)' }}>
-                      <Icon name={breach && breach.found > 0 ? 'alert' : 'check'} size={20} />
+                  <div className="grow">
+                    <div className="entry-title">
+                      {!breach ? t('chk.breach.never')
+                        : breach.found > 0 ? t('chk.breach.found', { n: breach.found })
+                        : t('chk.breach.none')}
                     </div>
-                    <div className="grow">
-                      <div className="entry-title">
-                        {offline ? t('audit.breachOffline')
-                          : !breach ? t('chk.breach.never')
-                          : breach.found > 0 ? t('chk.breach.found', { n: breach.found })
-                          : t('chk.breach.none')}
-                      </div>
-                      <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
-                        {breach ? t('chk.breach.checked', { ago: ago ?? '' }) : t('audit.breachPrivacy')}
-                      </div>
+                    <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
+                      {breach ? `${t('chk.breach.checked', { ago: ago ?? '' })} · ` : ''}
+                      {t('audit.breachPrivacy')} (native k-anonymity pending)
                     </div>
-                    <span className="icon-btn" style={{ width: 40, height: 40 }}><Icon name="refresh" size={18} /></span>
                   </div>
-                )}
+                </div>
               </div>
             </div>
             <p className="muted" style={{ margin: '-6px 4px 0', fontSize: 12 }}>{t('audit.tip')}</p>

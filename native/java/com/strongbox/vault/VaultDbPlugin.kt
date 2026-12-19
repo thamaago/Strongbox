@@ -51,9 +51,11 @@ class VaultDbPlugin : Plugin() {
 
     @PluginMethod
     fun mergeRemoteVault(call: PluginCall) {
-        val path = call.getString("path") ?: return call.reject("invalid_argument")
+        if (call.hasOption("path")) {
+            return call.reject("path_not_allowed")
+        }
         try {
-            val r = NativeMergeEngine.mergeRemoteIntoLocal(context, path)
+            val r = NativeMergeEngine.mergeRemoteIntoLocal(context)
             call.resolve(
                 JSObject()
                     .put("entriesFromRemote", r.entriesFromRemote)
@@ -68,6 +70,8 @@ class VaultDbPlugin : Plugin() {
             call.reject("vault_locked")
         } catch (_: SecurityException) {
             call.reject("path_not_allowed")
+        } catch (_: IllegalArgumentException) {
+            call.reject("no_staged_db")
         } catch (_: Exception) {
             call.reject("merge_failed")
         }
@@ -248,18 +252,90 @@ class VaultDbPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun listAuditFieldsLegacy(call: PluginCall) = runDb(call) { ex ->
-        val arr = JSArray()
-        for (item in VaultDao.listAuditFieldsLegacy(ex)) {
-            arr.put(
+    fun getTotpCode(call: PluginCall) {
+        val entryId = call.getString("entryId") ?: return call.reject("invalid_argument")
+        val fieldId = call.getString("fieldId") ?: return call.reject("invalid_argument")
+        val ts = if (call.hasOption("timestampMs")) call.getLong("timestampMs") else System.currentTimeMillis()
+        try {
+            val result = NativeVaultSession.withDatabase { db ->
+                val ex = VaultDao.executorFor(db)
+                val secret = VaultDao.getTotpSecretForNative(ex, entryId, fieldId)
+                NativeTotp.generate(secret, ts ?: System.currentTimeMillis())
+            }
+            call.resolve(
                 JSObject()
-                    .put("entryId", item.entryId)
-                    .put("entryTitle", item.entryTitle)
-                    .put("label", item.label)
-                    .put("value", item.value)
+                    .put("code", result.code)
+                    .put("period", result.period)
+                    .put("remainingSeconds", result.remainingSeconds)
+                    .put("digits", result.digits)
+            )
+        } catch (_: NativeVaultSession.VaultLockedException) {
+            call.reject("vault_locked")
+        } catch (e: VaultDao.NotFoundException) {
+            call.reject(e.message ?: "not_found")
+        } catch (_: NativeTotp.InvalidTotpException) {
+            call.reject("invalid_totp")
+        } catch (e: VaultDao.InvalidArgumentException) {
+            call.reject(e.message ?: "invalid_argument")
+        } catch (_: Exception) {
+            call.reject("totp_failed")
+        }
+    }
+
+    @PluginMethod
+    fun copyFieldToClipboard(call: PluginCall) {
+        val entryId = call.getString("entryId") ?: return call.reject("invalid_argument")
+        val fieldId = call.getString("fieldId") ?: return call.reject("invalid_argument")
+        val clearAfterMs = call.getLong("clearAfterMs") ?: 30_000L
+        try {
+            val value = NativeVaultSession.withDatabase { db ->
+                val ex = VaultDao.executorFor(db)
+                VaultDao.revealField(ex, entryId, fieldId)
+            }
+            NativeClipboard.copySensitive(context, value, clearAfterMs)
+            call.resolve(JSObject().put("ok", true))
+        } catch (_: NativeVaultSession.VaultLockedException) {
+            call.reject("vault_locked")
+        } catch (e: VaultDao.NotFoundException) {
+            call.reject(e.message ?: "not_found")
+        } catch (e: VaultDao.InvalidArgumentException) {
+            call.reject(e.message ?: "invalid_argument")
+        } catch (_: Exception) {
+            call.reject("clipboard_failed")
+        }
+    }
+
+    @PluginMethod
+    fun getSecurityAuditSummary(call: PluginCall) = runDb(call) { ex ->
+        val summary = NativeSecurityAudit.analyze(VaultDao.listAuditCandidatesForNative(ex))
+        val weakArr = JSArray()
+        for (w in summary.weak) {
+            weakArr.put(
+                JSObject()
+                    .put("entryId", w.entryId)
+                    .put("entryTitle", w.entryTitle)
+                    .put("label", w.label)
+                    .put("score", w.score)
             )
         }
-        JSObject().put("items", arr)
+        val reusedArr = JSArray()
+        for (r in summary.reused) {
+            reusedArr.put(
+                JSObject()
+                    .put("entryId", r.entryId)
+                    .put("entryTitle", r.entryTitle)
+                    .put("label", r.label)
+                    .put("shared", r.shared)
+            )
+        }
+        JSObject()
+            .put("total", summary.total)
+            .put("score", summary.score)
+            .put("safeCount", summary.safeCount)
+            .put("issueEntryCount", summary.issueEntryCount)
+            .put("weak", weakArr)
+            .put("reused", reusedArr)
+            .put("breachCheckAvailable", summary.breachCheckAvailable)
     }
 
     // ───────────────────────── Passkeys (metadata only) ─────────────────────────

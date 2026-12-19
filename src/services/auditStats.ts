@@ -1,47 +1,34 @@
-// Analisis keamanan vault yang dipakai bersama: layar Checkup + badge di tab bar.
-// Murah (satu query + estimasi lokal); di-cache oleh pemanggil, dihitung ulang
-// saat unlock dan setelah perubahan entri — bukan tiap render.
+// Analisis keamanan vault native (CP-041.2 Remediasi).
+// Tidak ada password mentah atau secret TOTP yang masuk ke memori WebView.
 
 import { VaultRepository } from './VaultRepository';
-import { estimateStrength } from './passwordStrength';
 import { Preferences } from '@capacitor/preferences';
 
-export interface SecretRow { entryId: string; entryTitle: string; label: string; value: string }
+export interface AuditIssueItem { entryId: string; entryTitle: string; label: string }
 export interface AuditStats {
-  total: number;                          // jumlah field rahasia (kandidat password)
-  weak: SecretRow[];
-  reused: Array<SecretRow & { shared: number }>;
-  /** skor kesehatan 0–100 = entri aman / total entri unik */
+  total: number;
+  weak: AuditIssueItem[];
+  reused: Array<AuditIssueItem & { shared: number }>;
   score: number;
   safeCount: number;
   issueEntryCount: number;
-  rows: SecretRow[];
+  breachCheckAvailable: boolean;
 }
 
 export async function analyzeVault(): Promise<AuditStats> {
-  const rows = await VaultRepository.listSecretFields();
-  const weak = rows.filter((r) => estimateStrength(r.value).score === 0);
-
-  const byValue = new Map<string, SecretRow[]>();
-  for (const r of rows) {
-    const list = byValue.get(r.value) ?? [];
-    list.push(r); byValue.set(r.value, list);
-  }
-  const reused: Array<SecretRow & { shared: number }> = [];
-  for (const list of byValue.values()) {
-    const entryIds = new Set(list.map((r) => r.entryId));
-    if (entryIds.size > 1) for (const r of list) reused.push({ ...r, shared: entryIds.size });
-  }
-
-  const allEntries = new Set(rows.map((r) => r.entryId));
-  const issueEntries = new Set([...weak, ...reused].map((r) => r.entryId));
-  const safeCount = Math.max(0, allEntries.size - issueEntries.size);
-  const score = allEntries.size === 0 ? 100 : Math.round((safeCount / allEntries.size) * 100);
-
-  return { total: rows.length, weak, reused, score, safeCount, issueEntryCount: issueEntries.size, rows };
+  const s = await VaultRepository.getSecurityAuditSummary();
+  return {
+    total: s.total,
+    weak: s.weak.map((w) => ({ entryId: w.entryId, entryTitle: w.entryTitle, label: w.label })),
+    reused: s.reused.map((r) => ({ entryId: r.entryId, entryTitle: r.entryTitle, label: r.label, shared: r.shared })),
+    score: s.score,
+    safeCount: s.safeCount,
+    issueEntryCount: s.issueEntryCount,
+    breachCheckAvailable: s.breachCheckAvailable,
+  };
 }
 
-// ── status cek kebocoran terakhir (untuk kartu pasif di Checkup + badge) ──
+// ── status cek kebocoran terakhir (metadata saja) ──
 
 const BREACH_KEY = 'vault.breachLast';
 export interface BreachStatus { time: number; found: number; checked: number }

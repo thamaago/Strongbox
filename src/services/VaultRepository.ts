@@ -118,11 +118,14 @@ export const VaultRepository = {
     const { value } = await VaultDb.revealField({ entryId, fieldId });
     return value;
   },
-
-  /** @deprecated Akan diganti di CP-041.4 oleh audit native. */
-  async listSecretFields(): Promise<Array<{ entryId: string; entryTitle: string; label: string; value: string }>> {
-    const { items } = await VaultDb.listAuditFieldsLegacy();
-    return items;
+  async copyFieldToClipboard(entryId: string, fieldId: string, clearAfterMs = 30_000): Promise<void> {
+    await VaultDb.copyFieldToClipboard({ entryId, fieldId, clearAfterMs });
+  },
+  async getTotpCode(entryId: string, fieldId: string, timestampMs?: number) {
+    return VaultDb.getTotpCode({ entryId, fieldId, timestampMs });
+  },
+  async getSecurityAuditSummary() {
+    return VaultDb.getSecurityAuditSummary();
   },
 
   async saveEntry(input: {

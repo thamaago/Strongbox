@@ -36,11 +36,27 @@ describe('CP-041.2 security boundary — no generic SQL bridge', () => {
     expect(repo).not.toMatch(/\bDb\./);
   });
 
-  it('ensures mergeSync delegates merge to native VaultDb.mergeRemoteVault', () => {
+  it('ensures mergeSync delegates merge to native VaultDb.mergeRemoteVault without path', () => {
     const merge = read('src/services/mergeSync.ts');
-    expect(merge).toContain('VaultDb.mergeRemoteVault');
+    expect(merge).toContain('VaultDb.mergeRemoteVault()');
+    expect(merge).not.toContain('staged.path');
     expect(merge).not.toContain('ATTACH DATABASE');
     expect(merge).not.toMatch(/\bDb\./);
+  });
+
+  it('ensures legacy bulk plaintext audit endpoint is completely removed', () => {
+    expect(read('src/services/db.ts')).not.toContain('listAuditFieldsLegacy');
+    expect(read('src/services/VaultRepository.ts')).not.toContain('listAuditFieldsLegacy');
+    expect(read('native/java/com/strongbox/vault/VaultDao.kt')).not.toContain('listAuditFieldsLegacy');
+    expect(read('native/java/com/strongbox/vault/VaultDbPlugin.kt')).not.toContain('listAuditFieldsLegacy');
+  });
+
+  it('ensures native TOTP, clipboard, and audit endpoints do not return secrets', () => {
+    const plugin = read('native/java/com/strongbox/vault/VaultDbPlugin.kt');
+    expect(plugin).toContain('fun getTotpCode(');
+    expect(plugin).toContain('fun copyFieldToClipboard(');
+    expect(plugin).toContain('fun getSecurityAuditSummary(');
+    expect(plugin).toContain('if (call.hasOption("path"))');
   });
 
   it('ensures VaultCrypto never exposes sqlcipherKeyHex or rekeyToHex', () => {

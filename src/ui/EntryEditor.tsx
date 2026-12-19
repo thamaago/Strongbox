@@ -93,6 +93,13 @@ export function EntryEditor(props: {
   }
 
   async function copy(index: number, label: string, secret: boolean) {
+    const f = fields[index];
+    if (!f) return;
+    if (secret && entryId && f.id) {
+      await VaultRepository.copyFieldToClipboard(entryId, f.id);
+      props.onCopy(t('editor.copiedSecret', { label }));
+      return;
+    }
     const value = await ensureFieldValue(index);
     if (!value) return;
     await ClipboardSvc.copy(value, { secret });
@@ -109,9 +116,16 @@ export function EntryEditor(props: {
 
   async function copyTotp(index: number, label: string) {
     try {
-      const value = await ensureFieldValue(index);
-      if (!value) return;
-      const { code } = await totpNow(value);
+      const f = fields[index];
+      if (!f) return;
+      if (entryId && f.id) {
+        const { code } = await VaultRepository.getTotpCode(entryId, f.id);
+        await ClipboardSvc.copy(code, { secret: true });
+        props.onCopy(t('editor.copiedSecret', { label }));
+        return;
+      }
+      if (!f.value) return;
+      const { code } = await totpNow(f.value);
       await ClipboardSvc.copy(code, { secret: true });
       props.onCopy(t('editor.copiedSecret', { label }));
     } catch { props.onCopy(t('editor.totpInvalid')); }
@@ -247,13 +261,11 @@ export function EntryEditor(props: {
                           <IconButton icon="copy" label={t('editor.copy')} onClick={() => void copyTotp(i, f.label)} />
                         </div>
                       </div>
-                      {f.value !== null ? (
+                      {entryId && f.id ? (
+                        <TotpCode entryId={entryId} fieldId={f.id} invalidLabel={t('editor.totpInvalid')} />
+                      ) : f.value !== null ? (
                         <TotpCode value={f.value} invalidLabel={t('editor.totpInvalid')} />
-                      ) : (
-                        <button type="button" className="btn btn-ghost" onClick={() => void ensureFieldValue(i)}>
-                          {t('editor.reveal')}
-                        </button>
-                      )}
+                      ) : null}
                       {revealed[i] && f.value !== null && <div className="cred" style={{ fontSize: 12, color: 'var(--mist)' }}>{f.value}</div>}
                     </>
                   ) : (
@@ -360,19 +372,30 @@ export function EntryEditor(props: {
 }
 
 
-/** Kode TOTP live: angka besar + bar mundur per periode. */
-function TotpCode({ value, invalidLabel }: { value: string; invalidLabel: string }) {
+/** Kode TOTP live: dihitung native via `VaultDb.getTotpCode` tanpa mengirim secret ke JS. */
+function TotpCode({ entryId, fieldId, value, invalidLabel }: {
+  entryId?: string; fieldId?: string; value?: string; invalidLabel: string;
+}) {
   const [state, setState] = useState<{ code: string; remaining: number; period: number } | null | 'invalid'>(null);
   useEffect(() => {
     let alive = true;
     const tick = async () => {
-      try { const r = await totpNow(value); if (alive) setState(r); }
-      catch { if (alive) setState('invalid'); }
+      try {
+        if (entryId && fieldId) {
+          const r = await VaultRepository.getTotpCode(entryId, fieldId);
+          if (alive) setState({ code: r.code, remaining: r.remainingSeconds, period: r.period });
+        } else if (value) {
+          const r = await totpNow(value);
+          if (alive) setState(r);
+        }
+      } catch {
+        if (alive) setState('invalid');
+      }
     };
     void tick();
     const id = setInterval(tick, 1000);
     return () => { alive = false; clearInterval(id); };
-  }, [value]);
+  }, [entryId, fieldId, value]);
 
   if (state === 'invalid') return <span className="entry-sub" style={{ fontFamily: 'var(--body)', color: 'var(--alert)' }}>{invalidLabel}</span>;
   if (!state) return <div className="cred">··· ···</div>;

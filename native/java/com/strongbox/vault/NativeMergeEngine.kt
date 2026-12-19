@@ -2,16 +2,21 @@ package com.strongbox.vault
 
 import android.content.Context
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import java.io.File
 
 /**
  * NativeMergeEngine — merge sinkron per-entri langsung di native Kotlin (CP-041.2).
  *
  * Seluruh operasi ATTACH, transaksi LWW, tombstone, merge passkey, dan DETACH
- * dijalankan di bawah `NativeVaultSession`. Tidak ada SQL generik yang diekspos ke JS.
+ * dijalankan di bawah `NativeVaultSession`. WebView TIDAK dapat memilih path
+ * berkas sembarang: engine selalu memakai lokasi staging privat internal
+ * `filesDir/merge/remote.db`.
  */
 object NativeMergeEngine {
 
     private const val REMOTE_ALIAS = "remote"
+    private const val MERGE_DIR = "merge"
+    private const val STAGED_FILE = "remote.db"
 
     data class MergeReport(
         val entriesFromRemote: Int = 0,
@@ -23,8 +28,23 @@ object NativeMergeEngine {
         val passkeysDeleted: Int = 0,
     )
 
-    fun mergeRemoteIntoLocal(context: Context, stagedPath: String): MergeReport {
-        NativeVaultSession.attachRemote(context, stagedPath, REMOTE_ALIAS)
+    internal fun validateStagedFile(mergeDir: File, candidate: File): File {
+        val expected = File(mergeDir, STAGED_FILE).canonicalPath
+        val actual = try {
+            candidate.canonicalPath
+        } catch (_: Exception) {
+            throw SecurityException("path_not_allowed")
+        }
+        if (actual != expected) throw SecurityException("path_not_allowed")
+        val f = File(actual)
+        if (!f.exists() || !f.isFile) throw IllegalArgumentException("no_staged_db")
+        return f
+    }
+
+    fun mergeRemoteIntoLocal(context: Context): MergeReport {
+        val mergeDir = File(context.filesDir, MERGE_DIR)
+        val staged = validateStagedFile(mergeDir, File(mergeDir, STAGED_FILE))
+        NativeVaultSession.attachRemote(context, staged.absolutePath, REMOTE_ALIAS)
         return try {
             NativeVaultSession.withDatabase { db ->
                 executeMergeTransaction(db)
@@ -33,6 +53,8 @@ object NativeMergeEngine {
             try {
                 NativeVaultSession.detachRemote(REMOTE_ALIAS)
             } catch (_: Exception) {
+                // Jangan tinggalkan koneksi dengan lampiran remote menggantung.
+                NativeVaultSession.lock()
             }
         }
     }

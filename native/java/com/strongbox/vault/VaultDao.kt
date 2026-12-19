@@ -118,12 +118,6 @@ object VaultDao {
         val createdAt: Long,
         val updatedAt: Long,
     )
-    data class AuditFieldRow(
-        val entryId: String,
-        val entryTitle: String,
-        val label: String,
-        val value: String,
-    )
 
     // ───────────────────────── Validation ─────────────────────────
 
@@ -445,24 +439,34 @@ object VaultDao {
         }
     }
 
-    /**
-     * @deprecated Sementara dipakai AuditScreen hingga CP-041.4 memindahkan
-     * deteksi duplikat dan HIBP ke native Kotlin (`getSecurityAuditSummary`).
-     */
-    fun listAuditFieldsLegacy(ex: DbExecutor): List<AuditFieldRow> =
+    /** Internal native-only: dibaca langsung oleh NativeSecurityAudit, tidak diekspos ke JS. */
+    internal fun listAuditCandidatesForNative(ex: DbExecutor): List<NativeSecurityAudit.AuditCandidate> =
         ex.query(
             """SELECT e.id AS entry_id, e.title AS entry_title, f.label AS label, f.value AS value
                FROM fields f JOIN entries e ON e.id = f.entry_id
                WHERE f.secret = 1 AND f.kind <> 'totp'
                ORDER BY e.title, f.position"""
         ).map { r ->
-            AuditFieldRow(
+            NativeSecurityAudit.AuditCandidate(
                 entryId = r.str("entry_id"),
                 entryTitle = r.str("entry_title"),
                 label = r.str("label"),
                 value = r.str("value"),
             )
         }
+
+    /** Internal native-only: dibaca langsung oleh NativeTotp, tidak diekspos ke JS. */
+    internal fun getTotpSecretForNative(ex: DbExecutor, entryId: String, fieldId: String): String {
+        val cleanEntryId = requireId(entryId, "entryId")
+        val cleanFieldId = requireId(fieldId, "fieldId")
+        val rows = ex.query(
+            "SELECT value, kind FROM fields WHERE entry_id=? AND id=? LIMIT 1",
+            arrayOf(cleanEntryId, cleanFieldId)
+        )
+        if (rows.isEmpty()) throw NotFoundException("field_not_found")
+        if (rows[0].optStr("kind") != "totp") throw InvalidArgumentException("not_totp_field")
+        return rows[0]["value"]?.toString() ?: throw InvalidArgumentException("invalid_totp")
+    }
 
     // ───────────────────────── Passkeys (metadata only) ─────────────────────────
 

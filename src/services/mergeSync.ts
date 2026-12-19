@@ -1,5 +1,5 @@
-// Merge sinkron PER-ENTRI — didelegasikan penuh ke `NativeMergeEngine` (CP-041.2).
-// Tidak ada SQL generik yang dieksekusi dari lapisan JS.
+// Merge sinkron PER-ENTRI — didelegasikan penuh ke `NativeMergeEngine` (CP-041.2 Remediasi).
+// WebView tidak pernah mengirim path filesystem ke lapisan native.
 
 import { VaultDb, type MergeReportRecord } from './db';
 import { LocalBackup } from './localBackup';
@@ -9,13 +9,13 @@ export type MergeReport = MergeReportRecord;
 
 /**
  * Gabungkan vault remote ke vault lokal. WAJIB dipanggil saat vault TERBUKA.
- * Seluruh ATTACH, transaksi LWW, tombstone, merge passkey, dan DETACH
- * dijalankan secara atomik di native Kotlin.
+ * Seluruh validasi staging internal, ATTACH, transaksi LWW, tombstone, merge
+ * passkey, dan DETACH dijalankan secara atomik di native Kotlin.
  */
 export async function mergeRemoteIntoLocal(): Promise<MergeReport> {
-  const staged = await LocalBackup.stageRemoteDb();
+  await LocalBackup.stageRemoteDb();
   try {
-    const report = await VaultDb.mergeRemoteVault({ path: staged.path });
+    const report = await VaultDb.mergeRemoteVault();
     await SyncState.touch();
     return report;
   } finally {

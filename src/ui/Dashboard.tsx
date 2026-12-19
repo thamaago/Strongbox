@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { VaultRepository, Entry, Group } from '../services/VaultRepository';
-import { ClipboardSvc } from '../services/clipboard';
 import { analyzeVault, getBreachStatus } from '../services/auditStats';
 import { Preferences } from '@capacitor/preferences';
 import { LocalBackup } from '../services/localBackup';
@@ -128,9 +127,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
     const e = await VaultRepository.getEntry(id);
     const f = e?.fields.find((x) => x.secret && x.kind !== 'totp');
     if (!f) { flash(t('dash.noPass')); return; }
-    const val = f.value ?? await VaultRepository.revealField(id, f.id);
-    if (!val) { flash(t('dash.noPass')); return; }
-    await ClipboardSvc.copy(val, { secret: true });
+    await VaultRepository.copyFieldToClipboard(id, f.id);
     flash(t('editor.copiedSecret', { label: f.label }));
   }
 
