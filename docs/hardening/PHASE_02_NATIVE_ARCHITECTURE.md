@@ -1,145 +1,87 @@
-# PHASE 02 — Native-Owned Cryptographic & Database Architecture (CP-040)
+# PHASE 02 — Native-Owned Cryptographic & Database Architecture (CP-040.1 Revised)
 
-**Checkpoint:** `CP-040` (Design Only — No Code Modified)  
+**Checkpoint:** `CP-040.1` (Architecture Safety Revision — Design Only)  
 **Date:** 2026-12-19  
 **Branch:** `hardening/pre-release-recovery`
 
 ---
 
-## 1. Architectural Principle
+## 1. Native Session Lifecycle (`NativeVaultSession`)
 
-**Native Kotlin owns the entire sensitive key lifecycle and SQLCipher database connection.**  
-JavaScript/WebView is strictly a presentation and orchestration client that sends user intent (e.g., `unlockWithPassword`, `listEntries`, `saveEntry`, `mergeRemoteVault`) and receives only permitted application data.
+`NativeVaultSession` is a process-scoped Kotlin singleton (owned by `StrongboxApp`, **not** tied to an `Activity` or Capacitor `Plugin` instance).
 
----
-
-## 2. Before / After Data-Flow Diagrams
-
-### 2.1 Before (Current Architecture — Key Crosses Bridge)
-
-```text
-[JS: VaultService] --(password)--> [VaultCryptoPlugin]
-       ^                                   |
-       |--- sqlcipherKeyHex (String!) -----|
-       |
-       +--(sqlcipherKeyHex)------------> [SqlCipherPlugin] (stores openKeyHex: String)
-       |                                         |
-       +--(arbitrary SQL + params)-------------->+--> SQLCipher app.db
-```
-
-### 2.2 After (Target Architecture — Native-Owned Boundary)
-
-```text
-[JS: VaultService / VaultRepository]
-       |  (narrow structured calls: setupVault, unlockWithPassword,
-       |   listEntries, getEntry, saveEntry, mergeRemoteVault, lock)
-       v
-+-----------------------------------------------------------------------+
-| Capacitor Plugins (VaultCryptoPlugin, VaultDbPlugin, LocalBackup)   |
-+-----------------------------------------------------------------------+
-       |
-       v
-+-----------------------------------------------------------------------+
-| NativeVaultSession (Process Singleton, ReentrantLock-guarded)         |
-|  - unlockedDek: ByteArray?  (zeroized on lock/wipe)                   |
-|  - db: SQLiteDatabase?      (opened directly with DEK, no JS transit) |
-|  - Schema & Migration Manager (v1..v5, PRAGMA foreign_keys = ON)     |
-|  - Structured VaultDao (Groups, Entries, Fields, Passkeys, Merge)     |
-+-----------------------------------------------------------------------+
-       |                              |
-       v                              v
-[AndroidKeyStore]            [SQLCipher app.db & filesDir/merge/remote.db]
-```
-
----
-
-## 3. Core Native Components
-
-### 3.1 `NativeVaultSession` (Singleton Object)
-- **State:**
-  - `private val lock = ReentrantLock()` — serializes lock/unlock/DB/backup-flush operations so `lock()` cannot race with an in-flight query or `mergeRemoteVault()`.
-  - `@Volatile private var unlockedDek: ByteArray? = null`
+### 1.1 Lock Ownership & Critical-Section Boundaries
+- **Single Lock:** `private val sessionLock = ReentrantLock()`
+- **State Guarded by `sessionLock`:**
+  - `private var unlockedDek: ByteArray? = null`
   - `private var db: SQLiteDatabase? = null`
-- **Key Ownership & Opening DB:**
-  - When `setupVault`, `unlockWithPassword`, `unlockWithBiometric`, `unlockWithRecovery`, or `migrateFromV2` succeeds, `NativeVaultSession` retains `dek: ByteArray` and immediately opens `app.db` **in-process** via `openDbInternal(context, dek)` without ever serializing `dek` to a bridge response.
-  - `applyLowMemoryPragmas(db)` (`cache_size = -1500`, `mmap_size = 0`, `temp_store = FILE`) and `ensureSchema(db)` (`PRAGMA foreign_keys = ON` + versioned migrations `1..5`) execute inside `openDbInternal` before resolving the Capacitor call.
-- **SQLCipher Key Passing:**
-  - Verify during `CP-041` whether `net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(File, byte[], ...)` accepts `byte[]` directly in `sqlcipher-android:4.7.2`.
-    - **Preferred:** Pass `ByteArray` key directly (or `CharArray` if supported) and zeroize the temporary array in `finally`.
-    - **Fallback (if `sqlcipher-android` requires `String`):** Convert `dek` to transient `CharArray` / `String` only inside `openDbInternal` (never stored in any field like `openKeyHex` and never returned to JS). Acknowledge honestly that JVM `String` cannot be deterministically zeroized.
-  - For `ATTACH DATABASE ... AS remote KEY ...` during `mergeRemoteVault()`: `NativeVaultSession` derives the key directly from `unlockedDek` inside the `ReentrantLock` critical section, executes `ATTACH`, runs the entire merge transaction, and `DETACH`es in `finally` — eliminating `openKeyHex` completely.
-- **Locking & Cleanup:**
-  - `lock()` acquires `lock`, calls `db?.close()`, sets `db = null`, zeroes `unlockedDek` (`Arrays.fill(it, 0)`), and sets `unlockedDek = null`.
-  - All `VaultDbPlugin` and sensitive `VaultCryptoPlugin` methods check `requireUnlocked()` under `lock`; if `unlockedDek == null || db?.isOpen != true`, they reject immediately with `"vault_locked"`.
+  - `private var authGeneration: Long = 0L` (incremented on every `lock()`, `wipeVault()`, or new unlock attempt)
+- **Proof That No DB Operation Can Use a Closed or Replaced Handle:**
+  1. `db` is `private` to `NativeVaultSession` and is **never** returned to any caller outside `NativeVaultSession`.
+  2. Every operation that reads or writes `app.db` (`VaultDao`, `NativeMergeEngine`, `NativeTotp`, `NativeSecurityAudit`, `NativeWebAuthn`, `Autofill`, and `LocalBackup` snapshot/flush) must execute via `NativeVaultSession.withDatabase { activeDb -> ... }`.
+  3. `withDatabase` acquires `sessionLock`, verifies `unlockedDek != null && db != null && db!!.isOpen`, executes the block synchronously **while holding `sessionLock`**, and releases `sessionLock` in `finally`.
+  4. `lock()` and `replaceDatabase()` also acquire `sessionLock` before calling `db?.close()`, setting `db = null`, and zeroizing `unlockedDek`.
+  5. Therefore, `lock()` / `replaceDatabase()` can never run concurrently with an active DB operation, and any operation scheduled after `lock()` immediately sees `db == null` and throws `VaultLockedException` before touching any handle.
 
-### 3.2 `VaultDao` & `NativeMergeEngine`
-- Pure Kotlin data-access layer operating on `SQLiteDatabase`:
-  - All queries use parameterized `?` bindings (`rawQuery(sql, args)` / `execSQL(sql, args)`).
-  - Table/column names are hardcoded constants in Kotlin — never accepted from JS.
-  - `saveEntry` and `deleteGroup` run inside explicit `db.beginTransaction()` / `setTransactionSuccessful()` / `endTransaction()` blocks.
-  - `mergeRemoteVault()` executes the entire `mergeRemoteIntoLocal` logic (groups, entries, fields, tombstones, passkeys + `MAX(sign_count)`) in a single native SQLite transaction with `ATTACH` / `DETACH` and staged file cleanup in `finally`.
+### 1.2 Process, Activity, and Background Lifecycle
+- **Process Death & Recreation:** `unlockedDek` and `db` exist solely in process RAM. On OS process kill, memory is reclaimed and the next launch starts cleanly locked (`isUnlocked() == false`).
+- **Activity Recreation (Rotation / Config Change):** Because `NativeVaultSession` lives at `Application` singleton scope rather than on `VaultCryptoPlugin` / `MainActivity`, configuration changes do **not** lose the unlocked session or leak an orphaned `SQLiteDatabase` handle.
+- **Background / Foreground Auto-Lock:** `ProcessLifecycleOwner` (or `CapacitorApp.appStateChange` backed by native `onStop` check) triggers `NativeVaultSession.lock()` unless `expectSystemPicker` grace window is active.
+- **Stale Biometric Callback Protection:** Before launching `BiometricPrompt`, `NativeVaultSession` captures `val expectedGen = currentGeneration()`. If the user locks, cancels, or switches state while the prompt is open, `authGeneration` increments. Inside `onAuthenticationSucceeded`, `NativeVaultSession` acquires `sessionLock`; if `authGeneration != expectedGen`, it **immediately zeroizes** the unwrapped `dek` and rejects with `"biometric_stale"` without opening `app.db`.
+- **Exception-Safe Cleanup:** All `setupVault`, `unlock*`, `changePassword`, and `migrateFromV2` paths zeroize `pw: CharArray`, `pwBytes: ByteArray`, `kek: ByteArray`, and temporary `dek: ByteArray` in `finally` blocks.
 
-### 3.3 Native Backup & Sync Safety
-- `LocalBackupPlugin.syncPush()` / `export()` / `runAutoLocal()` call `NativeVaultSession.flushIfOpen()` (`PRAGMA wal_checkpoint(TRUNCATE)`) under `NativeVaultSession.lock` before reading `app.db` so backups never capture a half-flushed WAL.
-- `LocalBackupPlugin.syncPull()` and `import()` require `NativeVaultSession.lockVault()` first (already enforced by `VaultService.restoreFromSync()`), and `applyBackupZip()` validates ZIP + SHA-256 into `app.db.import` before atomic `renameTo`.
+### 1.3 Unified Native Autofill Integration
+- `BiometricVaultOpener` is refactored to delegate to `NativeVaultSession`:
+  - **If `NativeVaultSession` is already unlocked:** Autofill still requires explicit `BiometricPrompt` user confirmation (`BIOMETRIC_STRONG`) before reading credentials, then executes its query via `NativeVaultSession.withDatabase { ... }` under `sessionLock`.
+  - **If `NativeVaultSession` is locked:** `BiometricVaultOpener` authenticates via `BiometricPrompt`, opens `app.db` through `NativeVaultSession.withEphemeralAutofillDb(context, dek) { db -> ... }` **under `sessionLock`**, executes the single autofill read/save, closes the ephemeral handle, and zeroizes `dek` in `finally` before releasing `sessionLock`.
+  - Result: Main app, backup, merge, and Autofill never hold uncoordinated concurrent `SQLiteDatabase` handles.
 
 ---
 
-## 4. Key Lifecycle Sequence Diagrams
+## 2. Backup & Sync Integrity Safeguards
 
-### 4.1 Unlock with Password & Data Read
+### 2.1 WAL Checkpoint Validation & Snapshot Consistency
+- `NativeVaultSession.createConsistentSnapshot(destFile)`:
+  1. Acquires `sessionLock`.
+  2. If `db` is open, runs `db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)` and reads columns `(busy, log, checkpointed)`.
+  3. **Validation:** If `busy != 0`, retries up to 3 times (short backoff); if still `busy != 0`, closes `db` cleanly (forcing SQLite to checkpoint and delete `-wal`/`-shm`), copies `app.db` to `destFile`, and reopens `db` with `unlockedDek` — or fails the backup with `"backup_checkpoint_busy"` rather than writing an inconsistent snapshot.
+  4. Copies `app.db` to `destFile` while still holding `sessionLock` so no write transaction can mutate `app.db` mid-copy.
 
-```text
-User -> UI (UnlockScreen): Enter master password
-UI -> VaultService: unlockWithPassword(password)
-VaultService -> VaultCryptoPlugin: unlockWithPassword({ password, salt, wrapPw, kdf })
-VaultCryptoPlugin -> NativeVaultSession: unlockWithPassword(ctx, pwChars, salt, wrapPw, kdf)
-  NativeVaultSession: KEK = deriveKek(pwChars, salt, kdf); zero(pwChars)
-  NativeVaultSession: DEK = aesGcmDecrypt(KEK, wrapPw); zero(KEK)
-  NativeVaultSession: openDbInternal(ctx, DEK) -> ensureSchema(db)
-  NativeVaultSession: unlockedDek = DEK
-VaultCryptoPlugin --> VaultService: { ok: true }  (NO key material!)
-VaultService -> UI: emit(unlocked = true)
-UI -> VaultRepository: listEntries()
-VaultRepository -> VaultDbPlugin: listEntries({ groupId })
-VaultDbPlugin -> NativeVaultSession: requireUnlocked() -> VaultDao.listEntries(db, groupId)
-VaultDbPlugin --> VaultRepository: { entries: [...] }
-```
+### 2.2 Atomic Backup & Restore Replacement
+- **Backup (`writeBackupZip`):** Writes `meta.json` + `app.db` snapshot into a local temp ZIP (`backup.tmp`), verifies `app.db` size > 0 and non-empty `entries` guard (logs/warns or blocks overwriting a healthy backup with an empty 0-entry vault), then streams to SAF.
+- **Restore (`applyBackupZip`):**
+  1. Requires `NativeVaultSession.isUnlocked() == false` (calls `lock()` under `sessionLock` first).
+  2. Extracts `app.db` to `app.db.import`, verifies `meta.json` and `sha256` match, and verifies `app.db.import.length() >= 4096`.
+  3. Moves current `app.db` to `app.db.prerestore`, removes `-wal`/`-shm`/`-journal` sidecars, atomically renames `app.db.import` → `app.db`. If rename fails, restores `app.db.prerestore`. Deletes `app.db.prerestore` only after success.
 
-### 4.2 Lock & Auto-Lock
-
-```text
-[Idle Timer / Background / User Lock] -> VaultService.lock()
-VaultService -> VaultCryptoPlugin: lock()
-VaultCryptoPlugin -> NativeVaultSession: lock()
-  NativeVaultSession: lock.withLock { db?.close(); db = null; zero(unlockedDek); unlockedDek = null }
-VaultCryptoPlugin --> VaultService: { locked: true }
-```
-
-### 4.3 Flow Coverage Summary
-
-| Flow | Owner | Key / DB Interaction |
-|---|---|---|
-| **Initial Vault Creation** | `VaultCryptoPlugin.setupVault` → `NativeVaultSession` | Generates DEK, wraps with KEK (`wrapPw`), opens/creates `app.db` + schema natively, returns `{ salt, wrapPw, kdf }` only. |
-| **Password / Recovery Unlock** | `VaultCryptoPlugin` → `NativeVaultSession` | Unwraps DEK natively, opens `app.db` + schema natively, returns `{ ok: true }` only. |
-| **Biometric Unlock** | `VaultCryptoPlugin` → `BiometricPrompt` → `NativeVaultSession` | Decrypts `wrapBio` via `AndroidKeyStore`, opens `app.db` natively, returns `{ ok: true }`. |
-| **CRUD, Search & Listing** | `VaultRepository` → `VaultDbPlugin` → `VaultDao` | Narrow typed methods (`listEntries`, `searchEntries`, `getEntry`, `saveEntry`, `deleteEntry`, `bulkMove`, `bulkDelete`, `listGroups`, etc.). |
-| **TOTP Generation** | `src/services/totp.ts` (WebView) | Pure HMAC-SHA1/256/512 on the entry's `totp` field fetched via `getEntry(id)` when user opens an entry. No vault key involved. |
-| **Password Generator** | `src/services/passwordGenerator.ts` (WebView) | Pure `crypto.getRandomValues()` in WebView. No vault key or DB involved. |
-| **Backup & Restore** | `LocalBackupPlugin` + `NativeVaultSession` | `flushIfOpen()` before ZIP export; `lock()` before `syncPull()`/restore overwrite. |
-| **SAF Sync & Merge** | `SyncService` → `VaultDbPlugin.mergeRemoteVault()` | `NativeMergeEngine` stages `remote.db`, `ATTACH`es using `unlockedDek` inside `NativeVaultSession.lock`, merges in 1 transaction, `DETACH`es & deletes staged file. |
-| **v2.0 Migration** | `VaultCryptoPlugin.migrateFromV2` → `NativeVaultSession` | Opens `app.db` with `oldMasterPassword`, executes `PRAGMA rekey` to new random DEK, clears `MY_SHARED_PREF`, opens `app.db` with new DEK, returns `{ salt, wrapPw, kdf }`. |
-| **Autofill** | `BiometricVaultOpener` → `NativeVaultSession` (or shared helper) | Native-only; never touches JS. `UnlockAndFillActivity` / `SaveCredentialActivity` unlock via `BiometricPrompt` and query/save natively. |
-| **Passkeys** | `PasskeyActivity` + `passkeyBridge` + `VaultDbPlugin` | Phase 2 keeps `webauthn.ts` signing or moves `signAssertion` behind `VaultDbPlugin.signPasskeyAssertion` so `private_key_pkcs8` never leaves native (recommended in `PHASE_02_API_CONTRACT.md`). |
+### 2.3 Merge Transaction Rollback & Failed `DETACH` Handling
+- `NativeMergeEngine` runs inside `NativeVaultSession.withDatabase` under `sessionLock`:
+  - All writes run inside `BEGIN IMMEDIATE` ... `COMMIT`, with `ROLLBACK` on any exception.
+  - In `finally`: attempts `DETACH DATABASE remote`. If `DETACH` throws (e.g., corrupted handle), `NativeVaultSession` closes `db`, re-opens `db` using `unlockedDek`, and only then deletes `filesDir/merge/remote.db`.
+- **Startup Sweep:** On app startup, `LocalBackupPlugin.sweepStaleTempFiles(ctx)` deletes leftover `*.import`, `*.tmp`, `*.prerestore`, and `filesDir/merge/remote.db` (never touching `app.db.v2bak` if `migration_v2_journal.json` is present).
 
 ---
 
-## 5. Memory & Key Lifecycle Safeguards
+## 3. Passkey Architecture (WebAuthn / Credential Manager)
 
-1. **Key Ownership:** Only `NativeVaultSession` holds `unlockedDek: ByteArray?`. No other class stores a copy of the DEK or `openKeyHex`.
-2. **Explicit Zeroization:**
-   - `pw: CharArray`, `pwBytes: ByteArray`, `kek: ByteArray`, `dek: ByteArray` are zeroized via `Arrays.fill(..., 0)` in `finally` blocks immediately after use.
-   - `unlockedDek` is zeroized on `lock()` and `wipeVault()`.
-3. **Honest Limitation Statement:**
-   - `PluginCall.getString("password")` from Capacitor delivers a `String` across the WebView-Java bridge, and `SQLiteDatabase.openOrCreateDatabase` may require a `String` if no `byte[]` overload is used. **Immutable `java.lang.String` and JS `string` cannot be reliably wiped from memory** by application code. Our architecture minimizes their lifetime, never stores them in class fields (eliminating `openKeyHex`), and never passes DEK/KEK back to JS.
-4. **No Key/Secret Logging:** Error messages returned via `call.reject(...)` use fixed symbolic codes (`"vault_locked"`, `"invalid_password"`, `"db_error"`, `"merge_failed"`), never `e.message` from SQLite or crypto exceptions.
+### 3.1 Evaluation: Android Keystore Non-Exportable P-256 vs SQLCipher PKCS#8
+- **Android Keystore Non-Exportable P-256:** Provides hardware-backed (TEE/StrongBox) non-extractable keys, **but** Android Keystore keys cannot be exported or synced across devices. Because Strongbox's core value proposition includes **user-owned `.strongbox` backup/restore and cross-device SAF sync** (without vendor cloud), storing passkey private keys in Android Keystore would **permanently break passkey restore and multi-device sync**.
+- **Selected Design (SQLCipher-Stored PKCS#8 + Native-Only Signing):**
+  - Keep `private_key_pkcs8` inside SQLCipher `app.db` (encrypted by 256-bit DEK) so passkeys remain portable across backups and SAF sync.
+  - **Eliminate WebView exposure:** Move WebAuthn P-256 key generation, `authenticatorData` construction, `clientDataJSON` assembly, and ECDSA-SHA256 signing into native Kotlin (`NativeWebAuthn.kt`). `PasskeyActivity` calls `NativeWebAuthn` directly after `BIOMETRIC_STRONG` verification — **removing the headless WebView (`passkeyBridge.ts`) and preventing `private_key_pkcs8` from ever entering JS**.
+  - **Limitation:** If an attacker compromises the unlocked native process or obtains the DEK + `app.db`, `private_key_pkcs8` can be extracted (same threat boundary as stored passwords).
+
+### 3.2 Complete WebAuthn / Credential Manager Lifecycle
+1. **Registration (`create`):**
+   - `PasskeyActivity` extracts `ProviderCreateCredentialRequest` + `callingAppInfo.origin` / `packageName`.
+   - Verifies `rpId` matches `origin` (registrable domain suffix check) and DAL for Android apps.
+   - Requires `BIOMETRIC_STRONG` (`UV = 1`).
+   - `NativeWebAuthn` generates EC P-256 keypair (`KeyPairGenerator.getInstance("EC")`), builds `clientDataJSON` (`type: "webauthn.create"`, `challenge`, `origin`), builds `authenticatorData` (`SHA-256(rpId)`, flags `UP|UV|BE|BS`, `signCount = 0`, AAGUID, `credentialId`, COSE EC2 public key), builds `none` attestationObject, stores `private_key_pkcs8` in `passkeys` (replacing any prior `(rp_id, user_handle)`), and clears `deleted_passkeys`.
+2. **Assertion (`get`):**
+   - `PasskeyActivity` extracts `ProviderGetCredentialRequest` + `origin`.
+   - Verifies `rpId` against `origin` and `allowCredentials` (if provided).
+   - Requires `BIOMETRIC_STRONG` (`UV = 1`).
+   - `NativeWebAuthn` reads `private_key_pkcs8` inside `sessionLock`, constructs `clientDataJSON` (`webauthn.get`) and `authenticatorData` with `signCount + 1`, signs `authenticatorData || SHA-256(clientDataJSON)` with `SHA256withECDSA` (DER), atomically updates `sign_count` and `updated_at` in SQLCipher, and zeroes transient key `ByteArray`s.
+3. **Deletion & Sync Recovery:**
+   - `deletePasskey(id)` deletes from `passkeys` and inserts into `deleted_passkeys(id, deleted_at)` in one transaction.
+   - `NativeMergeEngine` merges passkeys by `credential_id` and enforces `sign_count = MAX(local, remote)` so counters never regress.

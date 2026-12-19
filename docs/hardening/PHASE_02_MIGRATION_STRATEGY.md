@@ -1,45 +1,80 @@
-# PHASE 02 — Migration & Backward Compatibility Strategy (CP-040)
+# PHASE 02 — Crash-Safe Migration & Compatibility Strategy (CP-040.1 Revised)
 
-**Checkpoint:** `CP-040` (Design Only — No Code Modified)  
+**Checkpoint:** `CP-040.1` (Architecture Safety Revision — Design Only)  
 **Date:** 2026-12-19  
 **Branch:** `hardening/pre-release-recovery`
 
 ---
 
-## 1. Backward Compatibility Guarantees
+## 1. Crash-Safe v2.0 Migration Protocol (P0)
 
-The boundary refactor **must not** break any existing user vault, backup, or recovery flow:
+### 1.1 Why Bridge-Split Migration Is Unsafe
+SQLCipher `PRAGMA rekey` and Android `SharedPreferences` (`CapacitorStorage` and `MY_SHARED_PREF`) live in **separate storage engines** with no cross-engine two-phase commit. Returning metadata to JS and persisting it via `Preferences.set(...)` after `PRAGMA rekey` creates a fatal crash window: if the process dies after `PRAGMA rekey` but before `Preferences.set`, `app.db` is encrypted with the new random DEK while `vault.salt`/`vault.wrapPw` are lost forever, permanently bricking the vault.
 
-| Artifact / Mechanism | Compatibility Requirement | How Preserved |
-|---|---|---|
-| **Existing v3+ `app.db`** | Must open with the exact same 256-bit DEK (`x'<hex>'`). | `VaultCryptoPlugin` KDF (`argon2id$...` / `pbkdf2-sha256$...`), `AES/GCM/NoPadding`, and `x'<hex>'` SQLCipher raw key format are **unchanged**. |
-| **Database Schema (`user_version` 1..5)** | No schema change. | `ensureSchema(db)` moves verbatim from `src/services/db.ts` to Kotlin `VaultSchema.kt` with identical DDL, indices, `PRAGMA foreign_keys = ON`, and per-version `BEGIN IMMEDIATE` ... `COMMIT` transactions. |
-| **Existing `CapacitorStorage` Prefs** | `vault.salt`, `vault.wrapPw`, `vault.kdf`, `vault.wrapBio`, `vault.recSalt`, `vault.recWrap`, `vault.recKdf` remain valid. | `VaultService.ts` continues storing/reading these non-secret wrapped blobs in `Preferences`. |
-| **Recovery Keys** | Existing 32-char Crockford Base32 recovery keys (`XXXX-XXXX-...`) must continue to unlock. | `normalizeRecovery()` + `deriveKek()` + `aesGcmDecrypt()` logic is unchanged; `unlockWithRecovery` opens `app.db` inside `NativeVaultSession`. |
-| **Biometric Unlock** | Existing `strongbox_dek_bio_v1` Keystore key + `vault.wrapBio` must continue to unlock. | `VaultCryptoPlugin` and `BiometricVaultOpener` use the same alias and `AES/GCM/NoPadding` format. |
-| **`.strongbox` Backups & SAF Sync** | Existing `.strongbox` ZIPs (`meta.json` + `app.db`) must remain restorable and mergeable. | `LocalBackupPlugin.writeBackupZip` and `applyBackupZip` format is unchanged. |
-| **v2.0 Vaults (`MY_SHARED_PREF`)** | Must migrate safely to random DEK without losing entries. | `NativeVaultSession.migrateFromV2()` opens `app.db` with `oldMasterPassword`, runs `PRAGMA rekey`, verifies the rekeyed DB opens with the new DEK, and **properly clears `MY_SHARED_PREF`** (fixing the existing bug where `VaultService.eraseV2Password()` targeted `CapacitorStorage` instead of `MY_SHARED_PREF`). |
+### 1.2 Durable Migration State Machine
+
+All steps execute **natively** inside `NativeVaultSession.migrateFromV2()` under `sessionLock`:
+
+```text
+[IDLE]
+  | 1. Verify oldPassword opens app.db (SELECT count(*) FROM sqlite_master) & close
+  | 2. Copy app.db -> app.db.v2bak + fsync; compute SHA-256
+  | 3. Generate new random DEK, salt, kdf, wrapPw = AES-GCM(KEK(oldPassword), DEK)
+  | 4. Write journal (tmp + fsync + rename -> migration_v2_journal.json):
+  |    state = PRE_BACKUP_VERIFIED (includes backupSha256, targetSalt, targetWrapPw, targetKdf)
+  v
+[PRE_BACKUP_VERIFIED]
+  | 5. Update journal state = REKEY_IN_PROGRESS (tmp + fsync + rename)
+  | 6. Open app.db with oldPassword, execute PRAGMA rekey = "x'<newDEK>'", close
+  v
+[REKEY_IN_PROGRESS]
+  | 7. Open app.db with newDEK, verify SELECT count(*) FROM sqlite_master, close
+  | 8. Update journal state = DB_REKEYED_UNCOMMITTED
+  v
+[DB_REKEYED_UNCOMMITTED]
+  | 9. Write CapacitorStorage synchronously via editor.commit() (NOT apply()):
+  |    vault.salt, vault.wrapPw, vault.kdf, vault.setupDone="1", vault.migratedV2="1"
+  | 10. Update journal state = METADATA_PERSISTED
+  v
+[METADATA_PERSISTED]
+  | 11. Delete app.db.v2bak, clear MY_SHARED_PREF via .commit(), set state = CLEANUP_PENDING
+  | 12. Open app.db with newDEK into NativeVaultSession (vault is now unlocked)
+  | 13. Delete migration_v2_journal.json
+  v
+[COMPLETED]
+```
+
+### 1.3 Journal Format, Location & Integrity Protection
+- **Location:** `context.filesDir/migration_v2_journal.json` (private app internal storage, `MODE_PRIVATE`).
+- **Format:**
+  ```json
+  {
+    "version": 1,
+    "state": "REKEY_IN_PROGRESS",
+    "startedAt": 1734595200000,
+    "backupPath": "app.db.v2bak",
+    "backupSha256": "<hex>",
+    "targetSalt": "<b64>",
+    "targetWrapPw": "<b64>",
+    "targetKdf": "argon2id$m=65536,t=3,p=1"
+  }
+  ```
+- **Security Property:** The journal contains **zero** raw DEK, **zero** KEK, and **zero** plaintext password. `targetWrapPw` is useless without `oldMasterPassword`.
+- **Integrity:** Written via `migration_v2_journal.json.tmp` → `FileOutputStream.fd.sync()` → atomic `renameTo`.
+
+### 1.4 Crash Recovery Behavior at Every Transition (`recoverPendingMigration()` on Startup)
+
+| Crash Point (Journal State) | Recovery Action on Next App Launch |
+|---|---|
+| `PRE_BACKUP_VERIFIED` | `app.db` was not rekeyed yet. Verify `app.db` vs `app.db.v2bak`; delete `app.db.v2bak` and journal. User remains cleanly on v2.0. |
+| `REKEY_IN_PROGRESS` | `app.db` may be old, half-rekeyed, or newly rekeyed. Verify `app.db.v2bak` SHA-256; atomically restore `app.db.v2bak` → `app.db` (removing `-wal`/`-shm`/`-journal`), then delete journal. User safely retries v2.0 migration with `oldMasterPassword` still intact. |
+| `DB_REKEYED_UNCOMMITTED` | `app.db` is already rekeyed to `newDEK`, and `targetSalt/targetWrapPw/targetKdf` are safely stored in the journal. Promote those values into `CapacitorStorage` using `.commit()`, verify `vault.setupDone == "1"`, then proceed to `CLEANUP_PENDING`. |
+| `METADATA_PERSISTED` / `CLEANUP_PENDING` | `CapacitorStorage` is already committed. Finish deleting `app.db.v2bak`, clearing `MY_SHARED_PREF` (`.commit()`), and deleting `migration_v2_journal.json`. |
 
 ---
 
-## 2. Failure Scenarios & Recovery Behavior
+## 2. Backward Compatibility Guarantees
 
-| Failure Scenario | Risk | Mitigation |
-|---|---|---|
-| **Crash during `migrateFromV2` before `Preferences` saved** | `app.db` rekeyed to new DEK, but `wrapPw`/`salt` not persisted yet. | Persist `vault.salt`, `vault.wrapPw`, `vault.kdf`, `vault.setupDone` **before** deleting `MY_SHARED_PREF.password` (or write prefs atomically in native `CapacitorStorage` inside `migrateFromV2` before returning, or keep `MY_SHARED_PREF` clear as final step after `Preferences.set` succeeds). |
-| **Crash during `ensureSchema` migration `v..v+1`** | Partial DDL leaves DB unusable. | Each migration step runs inside `BEGIN IMMEDIATE` ... `PRAGMA user_version = v+1` ... `COMMIT` with `ROLLBACK` on exception. |
-| **Auto-lock fires while `saveEntry` or `mergeRemoteVault` is running** | DB closed mid-transaction → SQLite crash or partial write. | `NativeVaultSession.lock` (`ReentrantLock`) serializes `lock()` against all DB/merge calls; `lock()` waits for the active transaction to finish cleanly, then closes DB and zeroizes DEK. |
-| **`mergeRemoteVault()` fails mid-way** | Corrupted local DB or leftover `remote.db`. | All merge writes run in `BEGIN IMMEDIATE` ... `COMMIT` with `ROLLBACK` on error; `finally` always runs `DETACH DATABASE remote` and deletes `filesDir/merge/remote.db`. |
-| **Wrong password / recovery key** | `unlockedDek` overwritten or leaked. | `NativeVaultSession` only assigns `unlockedDek` and replaces `db` **after** `aesGcmDecrypt` AND `openDbInternal` succeed; failures leave existing state untouched and return fixed error code. |
-| **Restore from `.strongbox` while DB open** | Native `SIGABRT` if `app.db` overwritten while open. | `VaultService.restoreFromSync()` calls `VaultCrypto.lock()` before `LocalBackup.syncPull()`; `LocalBackupPlugin.applyBackupZip` stages into `app.db.import`, verifies SHA-256, then atomically replaces `app.db`. |
-
----
-
-## 3. Staged Implementation Order (CP-041)
-
-1. **Stage 1 — `NativeVaultSession` + `VaultSchema`:** Create `NativeVaultSession.kt` and `VaultSchema.kt` (owning `unlockedDek`, `SQLiteDatabase`, `ReentrantLock`, pragmas, v1..v5 migrations). Unit test schema & session lock lifecycle.
-2. **Stage 2 — `VaultDao` + `NativeMergeEngine`:** Implement structured, parameterized DAO methods and native `mergeRemoteVault()` transaction. Unit test CRUD, tombstones, and merge conflicts.
-3. **Stage 3 — `VaultDbPlugin` + `VaultCryptoPlugin` Refactor:** Wire `VaultCryptoPlugin` to `NativeVaultSession` (drop `sqlcipherKeyHex` / `rekeyToHex`), replace `SqlCipherPlugin` generic `execute`/`query`/`open`/`rekey` with `VaultDbPlugin` narrow methods (and update `MainActivity.kt` plugin registration if needed).
-4. **Stage 4 — `LocalBackupPlugin` & `BiometricVaultOpener` Alignment:** Call `NativeVaultSession.flushIfOpen()` before backup writes; ensure `applyBackupZip` requires locked session.
-5. **Stage 5 — TypeScript Layer (`VaultService.ts`, `VaultRepository.ts`, `mergeSync.ts`, `passkeyRepository.ts`, `db.ts`):** Update TS services to call the narrow `VaultDb` / `VaultCrypto` APIs; remove `sqlcipherKeyHex`, `openKeyHex`, and generic SQL calls.
-6. **Stage 6 — Verification:** Run `tsc --noEmit`, Vitest, Kotlin unit tests, Gradle `testDebugUnitTest` + `testReleaseUnitTest` + `assembleDebug` + `bundleRelease`, and static grep checks.
+- **v3+ Vaults:** KDF descriptors, `AES/GCM/NoPadding`, `x'<hex>'` SQLCipher key format, and `user_version` 1..5 DDL are 100% unchanged.
+- **`.strongbox` Backups & SAF Sync:** ZIP format (`meta.json` + `app.db`) is unchanged.
+- **v2.0 Cleanup Fix:** `MY_SHARED_PREF` is cleared via `getSharedPreferences("MY_SHARED_PREF", MODE_PRIVATE).edit().clear().commit()` only in `METADATA_PERSISTED` → `CLEANUP_PENDING`, fixing the existing bug where `VaultService.eraseV2Password()` targeted `CapacitorStorage`.
