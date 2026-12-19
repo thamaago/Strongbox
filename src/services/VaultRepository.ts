@@ -127,6 +127,9 @@ export const VaultRepository = {
   async getSecurityAuditSummary() {
     return VaultDb.getSecurityAuditSummary();
   },
+  async runHibpBreachCheck() {
+    return VaultDb.runHibpBreachCheck();
+  },
 
   async saveEntry(input: {
     id?: string; groupId: string; title: string; domain?: string; packageName?: string;

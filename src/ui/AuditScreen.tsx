@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { analyzeVault, getBreachStatus, AuditStats, AuditIssueItem, BreachStatus } from '../services/auditStats';
+import {
+  analyzeVault,
+  runHibpCheck,
+  AuditStats,
+  AuditIssueItem,
+  HibpStatus,
+} from '../services/auditStats';
+import type { AuditBreachedItem } from '../services/db';
 import { useT } from '../i18n/i18n';
 import { Icon, Empty } from './kit';
 
@@ -12,14 +19,37 @@ export function AuditScreen({ onFix, onOpenEntry }: {
 }) {
   const { t } = useT();
   const [stats, setStats] = useState<AuditStats | null>(null);
-  const [breach, setBreach] = useState<BreachStatus | null>(null);
+  const [breachedItems, setBreachedItems] = useState<AuditBreachedItem[]>([]);
+  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     (async () => {
       setStats(await analyzeVault());
-      setBreach(await getBreachStatus());
     })();
   }, []);
+
+  async function onRunBreachCheck() {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const res = await runHibpCheck();
+      setBreachedItems(res.breached);
+      setStats((prev) => prev ? {
+        ...prev,
+        breachStatus: res.status,
+        breachedCount: res.breachedCount,
+        unavailableCount: res.unavailableCount,
+        lastAuditAt: res.checkedAt,
+      } : prev);
+    } catch {
+      setStats((prev) => prev ? {
+        ...prev,
+        breachStatus: 'unavailable',
+      } : prev);
+    } finally {
+      setChecking(false);
+    }
+  }
 
   if (!stats) return (
     <><header className="topbar"><div className="brand" style={{ padding: '0 4px' }}>
@@ -28,12 +58,48 @@ export function AuditScreen({ onFix, onOpenEntry }: {
   );
 
   const issues: Issue[] = [
+    ...breachedItems.map((r) => ({ entryId: r.entryId, entryTitle: r.entryTitle, label: r.label, kind: 'breached' as const, extra: r.count })),
     ...stats.weak.map((r) => ({ ...r, kind: 'weak' as const })),
     ...stats.reused.map((r) => ({ ...r, kind: 'reused' as const, extra: r.shared })),
   ];
   const score = stats.score;
   const ringColor = score >= 80 ? 'var(--good)' : score >= 50 ? '#D9A556' : 'var(--alert)';
-  const ago = breach ? relAgo(Date.now() - breach.time, t) : null;
+  const ago = stats.lastAuditAt ? relAgo(Date.now() - stats.lastAuditAt, t) : null;
+  const breachStatus: HibpStatus = stats.breachStatus;
+
+  const breachTitle = (() => {
+    switch (breachStatus) {
+      case 'breached':
+        return t('chk.breach.found', { n: stats.breachedCount });
+      case 'clean':
+        return t('chk.breach.none');
+      case 'unavailable':
+        return t('audit.breachOffline');
+      case 'not_checked':
+      default:
+        return t('chk.breach.never');
+    }
+  })();
+
+  const breachColor = (() => {
+    switch (breachStatus) {
+      case 'breached': return 'var(--alert)';
+      case 'clean': return 'var(--good)';
+      case 'unavailable': return '#D9A556';
+      case 'not_checked':
+      default: return 'var(--mist)';
+    }
+  })();
+
+  const breachBg = (() => {
+    switch (breachStatus) {
+      case 'breached': return 'rgba(219,115,89,.12)';
+      case 'clean': return 'rgba(84,186,133,.12)';
+      case 'unavailable': return 'rgba(217,165,86,.12)';
+      case 'not_checked':
+      default: return 'rgba(136,143,156,.14)';
+    }
+  })();
 
   return (
     <>
@@ -96,27 +162,28 @@ export function AuditScreen({ onFix, onOpenEntry }: {
               </div>
             </div>
 
-            {/* kebocoran data — dinonaktifkan sementara hingga CP-041.4 HIBP prefix native */}
+            {/* kebocoran data — HIBP k-anonymity native (opt-in eksplisit) */}
             <div className="stack" style={{ gap: 0 }}>
               <span className="section-label">{t('audit.sec.breach')}</span>
               <div className="panel">
-                <div className="entry" aria-disabled="true" style={{ opacity: 0.75 }}>
-                  <div className="tile" style={{
-                    background: 'rgba(136,143,156,.14)',
-                    color: 'var(--mist)' }}>
+                <div className="entry">
+                  <div className="tile" style={{ background: breachBg, color: breachColor }}>
                     <Icon name="shield" size={20} />
                   </div>
                   <div className="grow">
-                    <div className="entry-title">
-                      {!breach ? t('chk.breach.never')
-                        : breach.found > 0 ? t('chk.breach.found', { n: breach.found })
-                        : t('chk.breach.none')}
-                    </div>
+                    <div className="entry-title">{breachTitle}</div>
                     <div className="entry-sub" style={{ fontFamily: 'var(--body)' }}>
-                      {breach ? `${t('chk.breach.checked', { ago: ago ?? '' })} · ` : ''}
-                      {t('audit.breachPrivacy')} (native k-anonymity pending)
+                      {ago ? `${t('chk.breach.checked', { ago })} · ` : ''}
+                      {t('audit.breachPrivacy')}
                     </div>
                   </div>
+                  <button
+                    className="pill-fix"
+                    disabled={checking || !stats.breachCheckAvailable}
+                    onClick={() => void onRunBreachCheck()}
+                  >
+                    {checking ? '…' : breachStatus === 'unavailable' ? t('audit.breachRetry') : t('audit.breachRun')}
+                  </button>
                 </div>
               </div>
             </div>

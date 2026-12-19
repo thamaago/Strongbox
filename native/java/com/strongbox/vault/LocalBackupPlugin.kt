@@ -284,7 +284,7 @@ class LocalBackupPlugin : Plugin() {
                 } ?: run { call.reject("open_failed"); return@Thread }
 
                 call.resolve(JSObject().put("ok", true).put("size", dbFile.length()).put("time", System.currentTimeMillis()))
-            } catch (e: Exception) { call.reject("export_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("export_failed") }
         }.start()
     }
 
@@ -311,9 +311,9 @@ class LocalBackupPlugin : Plugin() {
             // tulis cadangan pertama langsung sebagai konfirmasi
             Thread {
                 try { runAutoLocal(context); call.resolve(autoStatusObj()) }
-                catch (e: Exception) { call.reject("auto_failed: ${e.message}") }
+                catch (_: Exception) { call.reject("auto_failed") }
             }.start()
-        } catch (e: Exception) { call.reject("persist_failed: ${e.message}") }
+        } catch (_: Exception) { call.reject("persist_failed") }
     }
 
     @PluginMethod
@@ -347,7 +347,7 @@ class LocalBackupPlugin : Plugin() {
             try {
                 if (runAutoLocal(context)) call.resolve(autoStatusObj())
                 else call.reject("no_folder")
-            } catch (e: Exception) { call.reject("auto_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("auto_failed") }
         }.start()
     }
 
@@ -371,7 +371,7 @@ class LocalBackupPlugin : Plugin() {
                     ?: return@Thread call.reject("open_failed")
                 val r = input.use { applyBackupZip(context, it) }
                 call.resolve(JSObject().put("ok", true).put("size", r.getLong("size")))
-            } catch (e: Exception) { call.reject("import_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("import_failed") }
         }.start()
     }
 
@@ -413,7 +413,7 @@ class LocalBackupPlugin : Plugin() {
                     }
                 }
                 call.resolve(JSObject().put("configured", true).put("exists", false))
-            } catch (e: Exception) { call.reject("meta_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("meta_failed") }
         }.start()
     }
 
@@ -424,7 +424,7 @@ class LocalBackupPlugin : Plugin() {
                 val r = runAutoSyncPush(context) ?: return@Thread call.reject("no_folder")
                 call.resolve(JSObject().put("ok", true)
                     .put("time", r.getLong("ts")).put("sha256", r.getString("sha256")))
-            } catch (e: Exception) { call.reject("sync_push_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("sync_push_failed") }
         }.start()
     }
 
@@ -447,7 +447,7 @@ class LocalBackupPlugin : Plugin() {
                 AutofillDiagnostics.log(context, "restore", "syncPull OK: app.db dipulihkan=${r.getLong("size")}B")
                 call.resolve(JSObject().put("ok", true).put("size", r.getLong("size"))
                     .put("time", System.currentTimeMillis()))
-            } catch (e: Exception) { call.reject("sync_pull_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("sync_pull_failed") }
         }.start()
     }
 
@@ -533,7 +533,7 @@ class LocalBackupPlugin : Plugin() {
                     tmp.delete()
                     call.reject("stage_failed")
                 }
-            } catch (e: Exception) { call.reject("stage_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("stage_failed") }
         }.start()
     }
 

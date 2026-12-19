@@ -305,9 +305,24 @@ class VaultDbPlugin : Plugin() {
         }
     }
 
+    private fun auditPrefs() = context.getSharedPreferences("strongbox_audit_meta", android.content.Context.MODE_PRIVATE)
+
     @PluginMethod
     fun getSecurityAuditSummary(call: PluginCall) = runDb(call) { ex ->
-        val summary = NativeSecurityAudit.analyze(VaultDao.listAuditCandidatesForNative(ex))
+        val prefs = auditPrefs()
+        val lastStatus = prefs.getString("breachStatus", NativeHibp.STATUS_NOT_CHECKED)
+            ?: NativeHibp.STATUS_NOT_CHECKED
+        val lastBreached = prefs.getInt("breachedCount", 0)
+        val lastUnavailable = prefs.getInt("unavailableCount", 0)
+        val lastAuditAt = if (prefs.contains("lastAuditAt")) prefs.getLong("lastAuditAt", 0L) else null
+
+        val summary = NativeSecurityAudit.analyze(
+            candidates = VaultDao.listAuditCandidatesForNative(ex),
+            breachStatus = lastStatus,
+            breachedCount = lastBreached,
+            unavailableCount = lastUnavailable,
+            lastAuditAt = lastAuditAt,
+        )
         val weakArr = JSArray()
         for (w in summary.weak) {
             weakArr.put(
@@ -333,9 +348,74 @@ class VaultDbPlugin : Plugin() {
             .put("score", summary.score)
             .put("safeCount", summary.safeCount)
             .put("issueEntryCount", summary.issueEntryCount)
+            .put("reusedGroupCount", summary.reusedGroupCount)
             .put("weak", weakArr)
             .put("reused", reusedArr)
             .put("breachCheckAvailable", summary.breachCheckAvailable)
+            .put("breachStatus", summary.breachStatus)
+            .put("breachedCount", summary.breachedCount)
+            .put("unavailableCount", summary.unavailableCount)
+            .put("lastAuditAt", summary.lastAuditAt as Any?)
+    }
+
+    @PluginMethod
+    fun runHibpBreachCheck(call: PluginCall) {
+        Thread {
+            try {
+                val startGen = NativeVaultSession.currentGeneration()
+                val candidates = NativeVaultSession.withDatabase { db ->
+                    VaultDao.listAuditCandidatesForNative(VaultDao.executorFor(db))
+                }
+                val hibp = NativeHibp.checkCandidates(
+                    candidates = candidates,
+                    isSessionValid = {
+                        NativeVaultSession.isUnlocked() &&
+                            NativeVaultSession.currentGeneration() == startGen
+                    },
+                )
+                // Verify session is still valid before persisting non-sensitive metadata.
+                if (!NativeVaultSession.isUnlocked() ||
+                    NativeVaultSession.currentGeneration() != startGen
+                ) {
+                    call.reject("vault_locked")
+                    return@Thread
+                }
+                auditPrefs().edit()
+                    .putString("breachStatus", hibp.status)
+                    .putInt("breachedCount", hibp.breachedCount)
+                    .putInt("unavailableCount", hibp.unavailableCount)
+                    .putInt("checkedCount", hibp.checkedCount)
+                    .putLong("lastAuditAt", hibp.checkedAt)
+                    .apply()
+
+                val breachedArr = JSArray()
+                for (b in hibp.breached) {
+                    breachedArr.put(
+                        JSObject()
+                            .put("entryId", b.entryId)
+                            .put("entryTitle", b.entryTitle)
+                            .put("label", b.label)
+                            .put("count", b.count)
+                    )
+                }
+                call.resolve(
+                    JSObject()
+                        .put("status", hibp.status)
+                        .put("checkedCount", hibp.checkedCount)
+                        .put("uniquePrefixCount", hibp.uniquePrefixCount)
+                        .put("breachedCount", hibp.breachedCount)
+                        .put("unavailableCount", hibp.unavailableCount)
+                        .put("breached", breachedArr)
+                        .put("checkedAt", hibp.checkedAt)
+                )
+            } catch (_: NativeVaultSession.VaultLockedException) {
+                call.reject("vault_locked")
+            } catch (_: NativeHibp.SessionInvalidatedException) {
+                call.reject("vault_locked")
+            } catch (_: Exception) {
+                call.reject("hibp_failed")
+            }
+        }.start()
     }
 
     // ───────────────────────── Passkeys (metadata only) ─────────────────────────

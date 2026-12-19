@@ -1,16 +1,21 @@
 package com.strongbox.vault
 
+import java.security.SecureRandom
+import java.util.Arrays
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * NativeSecurityAudit — analisis kekuatan & duplikasi password di native Kotlin
- * (CP-041.2 Remediation).
+ * (CP-041.2 Remediation, diperluas CP-041.4).
  *
  * Seluruh pembacaan field rahasia terjadi di dalam TCB native. Yang dikembalikan
  * ke JavaScript hanya metadata (`entryId`, `entryTitle`, `label`, `shared`, `score`).
- * Tidak ada password mentah maupun secret TOTP yang pernah meninggalkan lapisan native.
+ * Pengelompokan duplikat memakai kunci HMAC-SHA256 epemeral per panggilan sehingga
+ * tidak ada fingerprint password stabil maupun plaintext yang disimpan/diekspos.
  */
 object NativeSecurityAudit {
 
@@ -55,9 +60,14 @@ object NativeSecurityAudit {
         val score: Int,
         val safeCount: Int,
         val issueEntryCount: Int,
+        val reusedGroupCount: Int,
         val weak: List<WeakItem>,
         val reused: List<ReusedItem>,
-        val breachCheckAvailable: Boolean = false,
+        val breachCheckAvailable: Boolean = true,
+        val breachStatus: String = NativeHibp.STATUS_NOT_CHECKED,
+        val breachedCount: Int = 0,
+        val unavailableCount: Int = 0,
+        val lastAuditAt: Long? = null,
     )
 
     fun estimateStrengthScore(pw: String): Int {
@@ -107,26 +117,58 @@ object NativeSecurityAudit {
         }
     }
 
-    fun analyze(candidates: List<AuditCandidate>): AuditSummary {
+    private class ByteKey(val bytes: ByteArray) {
+        override fun equals(other: Any?): Boolean = other is ByteKey && Arrays.equals(bytes, other.bytes)
+        override fun hashCode(): Int = Arrays.hashCode(bytes)
+    }
+
+    fun analyze(
+        candidates: List<AuditCandidate>,
+        breachStatus: String = NativeHibp.STATUS_NOT_CHECKED,
+        breachedCount: Int = 0,
+        unavailableCount: Int = 0,
+        lastAuditAt: Long? = null,
+    ): AuditSummary {
         val weak = candidates.mapNotNull { c ->
             val score = estimateStrengthScore(c.value)
             if (score == 0) WeakItem(c.entryId, c.entryTitle, c.label, score) else null
         }
 
-        val byValue = LinkedHashMap<String, MutableList<AuditCandidate>>()
-        for (c in candidates) {
-            byValue.getOrPut(c.value) { mutableListOf() }.add(c)
+        val ephemeralKey = ByteArray(32)
+        SecureRandom().nextBytes(ephemeralKey)
+        val mac = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(ephemeralKey, "HmacSHA256"))
+        }
+
+        val byTag = LinkedHashMap<ByteKey, MutableList<AuditCandidate>>()
+        try {
+            for (c in candidates) {
+                if (c.value.isEmpty()) continue
+                val raw = c.value.toByteArray(Charsets.UTF_8)
+                val tag = try {
+                    mac.doFinal(raw)
+                } finally {
+                    Arrays.fill(raw, 0.toByte())
+                }
+                byTag.getOrPut(ByteKey(tag)) { mutableListOf() }.add(c)
+            }
+        } finally {
+            Arrays.fill(ephemeralKey, 0.toByte())
         }
 
         val reused = mutableListOf<ReusedItem>()
-        for (group in byValue.values) {
+        var reusedGroupCount = 0
+        for (group in byTag.values) {
             val uniqueEntryIds = group.map { it.entryId }.toSet()
             if (uniqueEntryIds.size > 1) {
+                reusedGroupCount++
                 for (c in group) {
                     reused.add(ReusedItem(c.entryId, c.entryTitle, c.label, uniqueEntryIds.size))
                 }
             }
         }
+        // Clear ephemeral tags after grouping.
+        for (k in byTag.keys) Arrays.fill(k.bytes, 0.toByte())
 
         val allEntries = candidates.map { it.entryId }.toSet()
         val issueEntries = (weak.map { it.entryId } + reused.map { it.entryId }).toSet()
@@ -138,9 +180,14 @@ object NativeSecurityAudit {
             score = score,
             safeCount = safeCount,
             issueEntryCount = issueEntries.size,
+            reusedGroupCount = reusedGroupCount,
             weak = weak,
             reused = reused,
-            breachCheckAvailable = false,
+            breachCheckAvailable = true,
+            breachStatus = breachStatus,
+            breachedCount = breachedCount,
+            unavailableCount = unavailableCount,
+            lastAuditAt = lastAuditAt,
         )
     }
 }

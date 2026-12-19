@@ -104,14 +104,38 @@ export interface AuditReusedItem {
   shared: number;
 }
 
+export type HibpStatus = 'not_checked' | 'clean' | 'breached' | 'unavailable';
+
+export interface AuditBreachedItem {
+  entryId: string;
+  entryTitle: string;
+  label: string;
+  count: number;
+}
+
 export interface SecurityAuditSummaryResponse {
   total: number;
   score: number;
   safeCount: number;
   issueEntryCount: number;
+  reusedGroupCount: number;
   weak: AuditWeakItem[];
   reused: AuditReusedItem[];
   breachCheckAvailable: boolean;
+  breachStatus: HibpStatus;
+  breachedCount: number;
+  unavailableCount: number;
+  lastAuditAt: number | null;
+}
+
+export interface HibpCheckResponse {
+  status: HibpStatus;
+  checkedCount: number;
+  uniquePrefixCount: number;
+  breachedCount: number;
+  unavailableCount: number;
+  breached: AuditBreachedItem[];
+  checkedAt: number;
 }
 
 export interface VaultDbPlugin {
@@ -133,6 +157,7 @@ export interface VaultDbPlugin {
   copyFieldToClipboard(opts: { entryId: string; fieldId: string; clearAfterMs?: number }): Promise<{ ok: true }>;
   getTotpCode(opts: { entryId: string; fieldId: string; timestampMs?: number }): Promise<TotpCodeResponse>;
   getSecurityAuditSummary(): Promise<SecurityAuditSummaryResponse>;
+  runHibpBreachCheck(): Promise<HibpCheckResponse>;
   saveEntry(opts: {
     id?: string;
     groupId: string;

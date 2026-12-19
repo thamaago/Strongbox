@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { VaultRepository, Entry, Group } from '../services/VaultRepository';
-import { analyzeVault, getBreachStatus } from '../services/auditStats';
+import { analyzeVault } from '../services/auditStats';
 import { Preferences } from '@capacitor/preferences';
 import { LocalBackup } from '../services/localBackup';
 import { VaultService } from '../services/VaultService';
@@ -53,8 +53,7 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
     // badge Checkup: entri bermasalah + temuan kebocoran terakhir (di-cache, bukan per render)
     try {
       const stats = await analyzeVault();
-      const breach = await getBreachStatus();
-      setIssueCount(stats.issueEntryCount + (breach?.found ?? 0));
+      setIssueCount(stats.issueEntryCount + (stats.breachedCount ?? 0));
     } catch { /* vault mungkin terkunci di tengah jalan */ }
     // Panduan cepat: tampil selama salah satu dari (isi-otomatis, folder backup)
     // belum beres — dua hal yang paling menyulitkan orang awam. Bisa ditutup.

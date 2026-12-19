@@ -67,4 +67,19 @@ describe('CP-041.2 security boundary — no generic SQL bridge', () => {
     expect(cryptoKt).not.toContain('ret.put("sqlcipherKeyHex"');
     expect(cryptoKt).not.toContain('ret.put("rekeyToHex"');
   });
+
+  it('ensures HIBP k-anonymity is native-only and JS breachCheck.ts is removed', () => {
+    expect(existsSync(join(ROOT, 'src/services/breachCheck.ts'))).toBe(false);
+    expect(existsSync(join(ROOT, 'native/java/com/strongbox/vault/NativeHibp.kt'))).toBe(true);
+    const hibpKt = read('native/java/com/strongbox/vault/NativeHibp.kt');
+    expect(hibpKt).toContain('https://api.pwnedpasswords.com/range/');
+    expect(hibpKt).toContain('Add-Padding');
+    const plugin = read('native/java/com/strongbox/vault/VaultDbPlugin.kt');
+    expect(plugin).toContain('fun runHibpBreachCheck(');
+  });
+
+  it('ensures LocalBackupPlugin never leaks raw exception messages in call.reject', () => {
+    const backup = read('native/java/com/strongbox/vault/LocalBackupPlugin.kt');
+    expect(backup).not.toMatch(/call\.reject\([^)]*e\.message/);
+  });
 });

@@ -1,8 +1,11 @@
-// Analisis keamanan vault native (CP-041.2 Remediasi).
-// Tidak ada password mentah atau secret TOTP yang masuk ke memori WebView.
+// Analisis keamanan vault & HIBP k-anonymity native (CP-041.4).
+// Tidak ada password mentah, secret TOTP, hash penuh, sufiks, maupun prefix
+// yang masuk ke memori WebView.
 
 import { VaultRepository } from './VaultRepository';
-import { Preferences } from '@capacitor/preferences';
+import type { HibpCheckResponse, HibpStatus } from './db';
+
+export type { HibpStatus, HibpCheckResponse };
 
 export interface AuditIssueItem { entryId: string; entryTitle: string; label: string }
 export interface AuditStats {
@@ -12,7 +15,12 @@ export interface AuditStats {
   score: number;
   safeCount: number;
   issueEntryCount: number;
+  reusedGroupCount: number;
   breachCheckAvailable: boolean;
+  breachStatus: HibpStatus;
+  breachedCount: number;
+  unavailableCount: number;
+  lastAuditAt: number | null;
 }
 
 export async function analyzeVault(): Promise<AuditStats> {
@@ -24,21 +32,16 @@ export async function analyzeVault(): Promise<AuditStats> {
     score: s.score,
     safeCount: s.safeCount,
     issueEntryCount: s.issueEntryCount,
+    reusedGroupCount: s.reusedGroupCount ?? 0,
     breachCheckAvailable: s.breachCheckAvailable,
+    breachStatus: s.breachStatus ?? 'not_checked',
+    breachedCount: s.breachedCount ?? 0,
+    unavailableCount: s.unavailableCount ?? 0,
+    lastAuditAt: s.lastAuditAt ?? null,
   };
 }
 
-// ── status cek kebocoran terakhir (metadata saja) ──
-
-const BREACH_KEY = 'vault.breachLast';
-export interface BreachStatus { time: number; found: number; checked: number }
-
-export async function getBreachStatus(): Promise<BreachStatus | null> {
-  const v = (await Preferences.get({ key: BREACH_KEY })).value;
-  if (!v) return null;
-  try { return JSON.parse(v) as BreachStatus; } catch { return null; }
-}
-
-export async function setBreachStatus(s: BreachStatus): Promise<void> {
-  await Preferences.set({ key: BREACH_KEY, value: JSON.stringify(s) });
+/** Jalankan pengecekan kebocoran HIBP k-anonymity native (opt-in eksplisit). */
+export async function runHibpCheck(): Promise<HibpCheckResponse> {
+  return VaultRepository.runHibpBreachCheck();
 }
