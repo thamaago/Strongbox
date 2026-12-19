@@ -128,7 +128,9 @@ export function Dashboard({ onLock }: { onLock: () => void }) {
     const e = await VaultRepository.getEntry(id);
     const f = e?.fields.find((x) => x.secret && x.kind !== 'totp');
     if (!f) { flash(t('dash.noPass')); return; }
-    await ClipboardSvc.copy(f.value, { secret: true });
+    const val = f.value ?? await VaultRepository.revealField(id, f.id);
+    if (!val) { flash(t('dash.noPass')); return; }
+    await ClipboardSvc.copy(val, { secret: true });
     flash(t('editor.copiedSecret', { label: f.label }));
   }
 

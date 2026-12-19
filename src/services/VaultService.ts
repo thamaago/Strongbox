@@ -2,7 +2,7 @@ import { Preferences } from '@capacitor/preferences';
 import { App as CapacitorApp } from '@capacitor/app';
 import { VaultCrypto } from './vaultCrypto';
 import { LocalBackup, BackupState } from './localBackup';
-import { Db } from './db';
+import { VaultDb } from './db';
 
 /**
  * VaultService — orkestrasi tingkat tinggi di sisi JS.
@@ -275,7 +275,7 @@ class VaultServiceImpl {
   /** Cadangkan: pastikan file DB konsisten, lalu timpa berkas sinkron di folder SAF. */
   async backupNow(): Promise<{ time: number }> {
     if (!(await this.isUnlocked())) throw new Error('vault_locked');
-    await Db.flush();
+    await VaultDb.flush().catch(() => { /* non-WAL: noop */ });
     const r = await LocalBackup.syncPush();
     await Preferences.set({ key: KEYS.lastBackup, value: String(r.time) });
     await Preferences.set({ key: KEYS.lastBackupStatus, value: 'ok' });
@@ -329,7 +329,7 @@ class VaultServiceImpl {
   // ── backup file lokal ──
   async exportLocal(): Promise<{ size: number; time: number }> {
     if (!(await this.isUnlocked())) throw new Error('vault_locked');
-    await Db.flush();
+    await VaultDb.flush().catch(() => { /* non-WAL: noop */ });
     const r = await LocalBackup.export({
       filename: `strongbox-backup-${new Date().toISOString().slice(0, 10)}.strongbox`,
     });
@@ -350,7 +350,7 @@ class VaultServiceImpl {
   // Pembukaan & kunci SQLCipher dimiliki penuh oleh NativeVaultSession.
 
   private async closeDatabase(): Promise<void> {
-    await Db.close();
+    await VaultCrypto.lock();
   }
   private async eraseV2Password(): Promise<void> {
     try { await Preferences.remove({ key: V2.passwordKey }); } catch { /* noop */ }

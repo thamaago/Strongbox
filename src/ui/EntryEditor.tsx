@@ -7,7 +7,7 @@ import { estimateStrength } from '../services/passwordStrength';
 import { useT } from '../i18n/i18n';
 import { Header, IconButton, Icon, StrengthMeter } from './kit';
 
-interface EditField { label: string; value: string; secret: boolean; kind: FieldKind }
+interface EditField { id?: string; label: string; value: string | null; hasValue?: boolean; secret: boolean; kind: FieldKind }
 
 export function EntryEditor(props: {
   entryId?: string;
@@ -50,13 +50,38 @@ export function EntryEditor(props: {
         if (e) {
           setTitle(e.title); setDomain(e.domain ?? ''); setGroupId(e.groupId);
           setNotes(e.notes ?? ''); setFav(e.favorite); setUpdatedAt(e.updatedAt);
-          setFields(e.fields.map((f) => ({ label: f.label, value: f.value, secret: f.secret, kind: f.kind })));
+          setFields(e.fields.map((f) => ({
+            id: f.id,
+            label: f.label,
+            value: f.value,
+            hasValue: f.hasValue,
+            secret: f.secret,
+            kind: f.kind,
+          })));
         }
         setLoaded(true);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entryId]);
+
+  async function ensureFieldValue(index: number): Promise<string | null> {
+    const f = fields[index];
+    if (!f) return null;
+    if (f.value !== null) return f.value;
+    if (!entryId || !f.id) return null;
+    const val = await VaultRepository.revealField(entryId, f.id);
+    setFields((fs) => fs.map((x, j) => (j === index ? { ...x, value: val, hasValue: val.length > 0 } : x)));
+    return val;
+  }
+
+  async function toggleReveal(index: number) {
+    const next = !revealed[index];
+    if (next && fields[index]?.value === null) {
+      await ensureFieldValue(index);
+    }
+    setRevealed((r) => ({ ...r, [index]: next }));
+  }
 
   async function createGroupInline() {
     const name = (newGroup ?? '').trim();
@@ -67,7 +92,9 @@ export function EntryEditor(props: {
     setNewGroup(null);
   }
 
-  async function copy(value: string, label: string, secret: boolean) {
+  async function copy(index: number, label: string, secret: boolean) {
+    const value = await ensureFieldValue(index);
+    if (!value) return;
     await ClipboardSvc.copy(value, { secret });
     props.onCopy(secret ? t('editor.copiedSecret', { label }) : t('editor.copied', { label }));
   }
@@ -80,8 +107,10 @@ export function EntryEditor(props: {
     props.onCopy(nv ? t('fav.added') : t('fav.removed'));
   }
 
-  async function copyTotp(value: string, label: string) {
+  async function copyTotp(index: number, label: string) {
     try {
+      const value = await ensureFieldValue(index);
+      if (!value) return;
       const { code } = await totpNow(value);
       await ClipboardSvc.copy(code, { secret: true });
       props.onCopy(t('editor.copiedSecret', { label }));
@@ -93,7 +122,16 @@ export function EntryEditor(props: {
       id: entryId, groupId, title: title.trim(),
       domain: domain.trim() || undefined,
       notes: notes.trim() || undefined,
-      fields: fields.filter((f) => f.label.trim() && f.value !== ''),
+      fields: fields
+        .filter((f) => f.label.trim() && (f.value !== null ? f.value !== '' : Boolean(f.hasValue && f.id)))
+        .map((f) => ({
+          id: f.id,
+          label: f.label.trim(),
+          value: f.value,
+          secret: f.secret,
+          kind: f.kind,
+          preserveExisting: f.value === null && Boolean(f.hasValue && f.id),
+        })),
     });
     props.onSaved();
   }
@@ -172,13 +210,13 @@ export function EntryEditor(props: {
             </span>
             <div className="qa-row" style={{ width: '100%', marginTop: 6 }}>
               {(() => {
-                const user = fields.find((f) => !f.secret && f.kind !== 'totp');
-                const pass = fields.find((f) => f.secret && f.kind !== 'totp');
-                const totp = fields.find((f) => f.kind === 'totp');
+                const userIdx = fields.findIndex((f) => !f.secret && f.kind !== 'totp');
+                const passIdx = fields.findIndex((f) => f.secret && f.kind !== 'totp');
+                const totpIdx = fields.findIndex((f) => f.kind === 'totp');
                 const items = [
-                  user && { label: t('qa.user'), fn: () => copy(user.value, user.label, false) },
-                  pass && { label: t('qa.pass'), fn: () => copy(pass.value, pass.label, true) },
-                  totp && { label: t('qa.totp'), fn: () => copyTotp(totp.value, totp.label) },
+                  userIdx >= 0 && { label: t('qa.user'), fn: () => void copy(userIdx, fields[userIdx].label, false) },
+                  passIdx >= 0 && { label: t('qa.pass'), fn: () => void copy(passIdx, fields[passIdx].label, true) },
+                  totpIdx >= 0 && { label: t('qa.totp'), fn: () => void copyTotp(totpIdx, fields[totpIdx].label) },
                 ].filter(Boolean) as Array<{ label: string; fn: () => void }>;
                 return items.map((it) => (
                   <button key={it.label} className="qa" onClick={it.fn}
@@ -205,12 +243,18 @@ export function EntryEditor(props: {
                         <div className="row" style={{ gap: 2 }}>
                           <IconButton icon={revealed[i] ? 'eyeOff' : 'eye'}
                             label={revealed[i] ? t('editor.hide') : t('editor.totpShowSecret')}
-                            onClick={() => setRevealed((r) => ({ ...r, [i]: !r[i] }))} />
-                          <IconButton icon="copy" label={t('editor.copy')} onClick={() => copyTotp(f.value, f.label)} />
+                            onClick={() => void toggleReveal(i)} />
+                          <IconButton icon="copy" label={t('editor.copy')} onClick={() => void copyTotp(i, f.label)} />
                         </div>
                       </div>
-                      <TotpCode value={f.value} invalidLabel={t('editor.totpInvalid')} />
-                      {revealed[i] && <div className="cred" style={{ fontSize: 12, color: 'var(--mist)' }}>{f.value}</div>}
+                      {f.value !== null ? (
+                        <TotpCode value={f.value} invalidLabel={t('editor.totpInvalid')} />
+                      ) : (
+                        <button type="button" className="btn btn-ghost" onClick={() => void ensureFieldValue(i)}>
+                          {t('editor.reveal')}
+                        </button>
+                      )}
+                      {revealed[i] && f.value !== null && <div className="cred" style={{ fontSize: 12, color: 'var(--mist)' }}>{f.value}</div>}
                     </>
                   ) : (
                   <>
@@ -220,13 +264,15 @@ export function EntryEditor(props: {
                         {f.secret && (
                           <IconButton icon={revealed[i] ? 'eyeOff' : 'eye'}
                             label={revealed[i] ? t('editor.hide') : t('editor.reveal')}
-                            onClick={() => setRevealed((r) => ({ ...r, [i]: !r[i] }))} />
+                            onClick={() => void toggleReveal(i)} />
                         )}
-                        <IconButton icon="copy" label={t('editor.copy')} onClick={() => copy(f.value, f.label, f.secret)} />
+                        <IconButton icon="copy" label={t('editor.copy')} onClick={() => void copy(i, f.label, f.secret)} />
                       </div>
                     </div>
                     <div className={`cred ${f.secret && !revealed[i] ? 'hidden' : ''}`}>
-                      {f.secret && !revealed[i] ? '•'.repeat(Math.min(16, f.value.length || 8)) : f.value}
+                      {f.secret && (!revealed[i] || f.value === null)
+                        ? '•'.repeat(Math.min(16, f.value?.length || 8))
+                        : (f.value ?? '')}
                     </div>
                   </>
                   )
@@ -240,20 +286,20 @@ export function EntryEditor(props: {
                         onClick={() => setFields((fs) => fs.filter((_, j) => j !== i))} />
                     </div>
                     <div className="row" style={{ gap: 8 }}>
-                      <input className="input mono grow" value={f.value}
+                      <input className="input mono grow" value={f.value ?? ''}
                         onChange={(e) => setFields((fs) => fs.map((x, j) => j === i ? { ...x, value: e.target.value } : x))}
-                        placeholder={f.kind === 'totp' ? t('editor.totp.ph') : t('editor.value.ph')} autoCapitalize="none" />
+                        placeholder={f.value === null && f.hasValue ? '••••••••' : (f.kind === 'totp' ? t('editor.totp.ph') : t('editor.value.ph'))} autoCapitalize="none" />
                       {f.secret && f.kind !== 'totp' && (
                         <IconButton icon="generate" label={t('editor.genInline')}
                           onClick={() => setFields((fs) => fs.map((x, j) =>
                             j === i ? { ...x, value: generatePassword(defaultOptions) } : x))} />
                       )}
                     </div>
-                    {f.secret && f.kind !== 'totp' && f.value.length > 0 && (
-                      <StrengthMeter score={estimateStrength(f.value).score}
-                        label={t(`gen.strength.${estimateStrength(f.value).key}`)} />
+                    {f.secret && f.kind !== 'totp' && (f.value?.length ?? 0) > 0 && (
+                      <StrengthMeter score={estimateStrength(f.value!).score}
+                        label={t(`gen.strength.${estimateStrength(f.value!).key}`)} />
                     )}
-                    {f.kind === 'totp' && f.value.length > 0 && !isValidTotp(f.value) && (
+                    {f.kind === 'totp' && (f.value?.length ?? 0) > 0 && !isValidTotp(f.value!) && (
                       <span className="entry-sub" style={{ fontFamily: 'var(--body)', color: 'var(--alert)' }}>{t('editor.totpInvalid')}</span>
                     )}
                   </>
@@ -301,7 +347,7 @@ export function EntryEditor(props: {
         )}
         {readOnly && updatedAt && (() => {
           const pass = fields.find((f) => f.secret && f.kind !== 'totp');
-          const sk = pass ? estimateStrength(pass.value).key : null;
+          const sk = pass && pass.value !== null ? estimateStrength(pass.value).key : null;
           return (
             <p className="entry-sub" style={{ textAlign: 'center', margin: 0 }}>
               {t('detail.lastChanged', { when: relWhen(updatedAt, t) })}{sk ? ` · ${t(`gen.strength.${sk}`)}` : ''}
