@@ -50,7 +50,7 @@ class UnlockAndFillActivity : FragmentActivity() {
         BiometricVaultOpener.open(this, "Strongbox Vault",
             if (inId) "Isi otomatis kredensial" else "Autofill credentials",
             onReady = { db ->
-                val response = try { buildResponse(db) } finally { db.close() }
+                val response = buildResponse(db)
                 runOnUiThread { finishWith(response) }
             },
             onCancel = { cancel() })

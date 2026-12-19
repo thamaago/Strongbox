@@ -46,8 +46,6 @@ class SaveCredentialActivity : FragmentActivity() {
                 try {
                     insertCredential(db, matchKey, username, password)
                 } catch (_: Exception) {
-                } finally {
-                    db.close()
                 }
                 runOnUiThread { finish() }
             },

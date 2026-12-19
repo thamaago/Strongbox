@@ -3,22 +3,19 @@ import { registerPlugin } from '@capacitor/core';
 /**
  * Antarmuka TypeScript untuk plugin native VaultCrypto.
  *
- * KONTRAK KEAMANAN:
- *  - Plugin TIDAK PERNAH mengembalikan DEK / KEK / master password ke JS.
+ * KONTRAK KEAMANAN (CP-041.1):
+ *  - Plugin TIDAK PERNAH mengembalikan DEK / KEK / sqlcipherKeyHex / rekeyToHex /
+ *    master password ke JS.
  *  - JS hanya menerima blob terbungkus (untuk disimpan) + status.
- *  - `sqlcipherKeyHex` diserahkan langsung ke layer DB native (SQLCipher) dan
- *    sebaiknya TIDAK ditahan di state React; pakai sekali lalu buang.
  */
 export interface SetupResult {
   salt: string;            // base64 — disimpan
   wrapPw: string;          // base64 — DEK terbungkus KEK (tag GCM = verifier)
-  sqlcipherKeyHex: string; // hex — dipakai sekali untuk membuat DB
   kdf: string;             // "argon2id$m=65536,t=3,p=1" atau "pbkdf2-sha256$i=600000"
 }
 
 export interface UnlockResult {
   ok: true;
-  sqlcipherKeyHex: string;
 }
 
 export interface ChangePasswordResult {
@@ -31,7 +28,6 @@ export interface MigrateResult {
   salt: string;
   wrapPw: string;
   kdf: string;
-  rekeyToHex: string;      // dipakai DB helper untuk PRAGMA rekey
 }
 
 export interface VaultCryptoPlugin {

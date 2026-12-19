@@ -12,6 +12,7 @@ import android.app.Application
 class StrongboxApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        // Sengaja kosong: tidak ada DB, tidak ada telemetri.
+        // Inisialisasi pemilik sesi tunggal (tidak membuka DB sebelum unlock).
+        NativeVaultSession.init(this)
     }
 }

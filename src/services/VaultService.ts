@@ -80,8 +80,6 @@ class VaultServiceImpl {
     await Preferences.set({ key: KEYS.wrapPw, value: r.wrapPw });
     await Preferences.set({ key: KEYS.kdf, value: r.kdf });
     await Preferences.set({ key: KEYS.setupDone, value: '1' });
-    // r.sqlcipherKeyHex → serahkan ke DB helper untuk CREATE app.db.
-    await this.openDatabase(r.sqlcipherKeyHex);
     this.armBindings();
     this.resetIdleTimer();
     this.emit(true);
@@ -94,8 +92,7 @@ class VaultServiceImpl {
     const wrapPw = (await Preferences.get({ key: KEYS.wrapPw })).value;
     const kdf = (await Preferences.get({ key: KEYS.kdf })).value;
     if (!salt || !wrapPw || !kdf) throw new Error('vault_not_setup');
-    const r = await VaultCrypto.unlockWithPassword({ password, salt, wrapPw, kdf });
-    await this.openDatabase(r.sqlcipherKeyHex);
+    await VaultCrypto.unlockWithPassword({ password, salt, wrapPw, kdf });
     this.armBindings();
     this.resetIdleTimer();
     this.emit(true);
@@ -105,8 +102,7 @@ class VaultServiceImpl {
     const wrapBio = (await Preferences.get({ key: KEYS.wrapBio })).value;
     if (!wrapBio) throw new Error('biometric_not_enabled');
     try {
-      const r = await VaultCrypto.unlockWithBiometric({ wrapBio });
-      await this.openDatabase(r.sqlcipherKeyHex);
+      await VaultCrypto.unlockWithBiometric({ wrapBio });
       this.armBindings();
       this.resetIdleTimer();
       this.emit(true);
@@ -222,18 +218,12 @@ class VaultServiceImpl {
    */
   async migrateFromV2(oldMasterPassword: string): Promise<void> {
     const r = await VaultCrypto.migrateFromV2({ oldMasterPassword });
-    // DB helper native: buka app.db dgn password lama, lalu PRAGMA rekey ke r.rekeyToHex.
-    await this.rekeyDatabase(oldMasterPassword, r.rekeyToHex);
     await Preferences.set({ key: KEYS.salt, value: r.salt });
     await Preferences.set({ key: KEYS.wrapPw, value: r.wrapPw });
     await Preferences.set({ key: KEYS.kdf, value: r.kdf });
     await Preferences.set({ key: KEYS.setupDone, value: '1' });
     await Preferences.set({ key: KEYS.migratedV2, value: '1' });
-    // PENTING: hapus password mentah dari prefs v2.0.
     await this.eraseV2Password();
-    // Buka DB dgn DEK baru SEBELUM masuk UI terbuka (rekey hanya memakai koneksi
-    // sementara lalu menutupnya — tanpa ini, query pertama Dashboard gagal).
-    await this.openDatabase(r.rekeyToHex);
     this.emit(true);
   }
 
@@ -266,8 +256,7 @@ class VaultServiceImpl {
     const wrap = (await Preferences.get({ key: KEYS.recWrap })).value;
     const kdf = (await Preferences.get({ key: KEYS.recKdf })).value;
     if (!salt || !wrap || !kdf) throw new Error('no_recovery_key');
-    const r = await VaultCrypto.unlockWithRecovery({ recoveryKey, salt, wrap, kdf });
-    await this.openDatabase(r.sqlcipherKeyHex);
+    await VaultCrypto.unlockWithRecovery({ recoveryKey, salt, wrap, kdf });
     this.emit(true);
   }
 
@@ -358,22 +347,12 @@ class VaultServiceImpl {
   }
 
   // ───────────────── jembatan DB (native) ─────────────────
-  // Terhubung ke plugin SQLCipher native via modul Db. Kunci (DEK hex) hanya
-  // transit satu panggilan; tidak ditahan di state.
+  // Pembukaan & kunci SQLCipher dimiliki penuh oleh NativeVaultSession.
 
-  private async openDatabase(sqlcipherKeyHex: string): Promise<void> {
-    await Db.open(sqlcipherKeyHex);
-  }
   private async closeDatabase(): Promise<void> {
     await Db.close();
   }
-  private async rekeyDatabase(oldPw: string, newKeyHex: string): Promise<void> {
-    await Db.rekey(oldPw, newKeyHex);
-  }
   private async eraseV2Password(): Promise<void> {
-    // Hapus entri "password" mentah dari prefs v2.0 (MY_SHARED_PREF).
-    // Capacitor Preferences memakai file default; untuk file legacy spesifik,
-    // gunakan plugin LegacyPrefs kecil. Di sini kita best-effort via Preferences.
     try { await Preferences.remove({ key: V2.passwordKey }); } catch { /* noop */ }
   }
 }

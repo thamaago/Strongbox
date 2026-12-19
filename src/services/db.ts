@@ -3,11 +3,9 @@ import { registerPlugin } from '@capacitor/core';
 export interface SqlRow { [col: string]: string | number | null }
 
 export interface SqlCipherPlugin {
-  open(opts: { name: string; keyHex: string }): Promise<{ ok: true }>;
   close(): Promise<{ ok: true }>;
   isOpen(): Promise<{ open: boolean }>;
   flush(): Promise<{ ok: true }>;
-  rekey(opts: { name?: string; oldPassword: string; newKeyHex: string }): Promise<{ ok: true }>;
   execute(opts: { sql: string; params?: unknown[] }): Promise<{ ok: true }>;
   query(opts: { sql: string; params?: unknown[] }): Promise<{ rows: SqlRow[] }>;
   /** Lampirkan vault lain (kunci sama) sebagai skema kedua — utk merge sinkron. */
@@ -17,21 +15,12 @@ export interface SqlCipherPlugin {
 
 export const SqlCipher = registerPlugin<SqlCipherPlugin>('SqlCipher');
 
-const DB_NAME = 'app.db';
-
-/** Thin DB layer. Kunci (DEK hex) hanya transit; tidak ditahan di modul ini. */
+/** Thin DB layer. Pembukaan dan kunci SQLCipher dimiliki sepenuhnya oleh NativeVaultSession. */
 export const Db = {
-  async open(keyHex: string) {
-    await SqlCipher.open({ name: DB_NAME, keyHex });
-    await this.ensureSchema();
-  },
   async close() { await SqlCipher.close(); },
   async attach(path: string, alias = 'remote') { await SqlCipher.attach({ path, alias }); },
   async detach(alias = 'remote') { await SqlCipher.detach({ alias }); },
   async flush() { try { await SqlCipher.flush(); } catch { /* non-WAL: noop */ } },
-  async rekey(oldPassword: string, newKeyHex: string) {
-    await SqlCipher.rekey({ name: DB_NAME, oldPassword, newKeyHex });
-  },
   async run(sql: string, params: unknown[] = []) {
     await SqlCipher.execute({ sql, params });
   },
