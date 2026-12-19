@@ -33,7 +33,8 @@
 8. **Startup Recovery (`recoverPendingRestore()`):**
    - `RESTORE_STAGED` / `PRE_RESTORE_BACKUP_VERIFIED`: verifies `app.db` still matches `preRestoreSha256`, cleans staged files & journal (`RolledBackToOriginal`).
    - `RESTORE_REPLACEMENT_STARTED` / `RESTORE_REPLACED`: verifies `app.db.prerestore` SHA-256, restores **both** `app.db` and pre-restore metadata (including `wrapBio`) via `.commit()`, then cleans artifacts (`RolledBackToOriginal`).
-   - `RESTORE_VERIFICATION_PASSED`: verifies `app.db` matches `stagedSha256` AND metadata matches target before deleting artifacts (`CompletedForward`), else `HoldAmbiguous`.
+   - `RESTORE_VERIFICATION_PASSED` / `RESTORE_COMPLETED`: validates journal HMAC & schema, verifies `app.db` matches `stagedSha256`, AND verifies target metadata matches committed metadata (`salt`, `wrapPw`, `kdf`, `setupDone="1"`, `migratedV2="1"`). Never rolls back to `preRestoreFile` after `RESTORE_COMPLETED`. If both pass, safely deletes remaining `app.db.prerestore`, `app.db.import`, and `restore_journal.json` (`CompletedForward`) even if `app.db.prerestore` is missing/corrupted from interrupted cleanup. If DB or metadata mismatches, preserves all artifacts and enters `HoldAmbiguous`.
+   - HMAC coverage verified: `RestoreJournal.canonicalPayload()` binds `version`, `state`, `startedAt`, `stagedSha256`, `preRestoreExists`, `preRestoreSha256`, `preSalt`, `preWrapPw`, `preKdf`, `preWrapBio`, `preSetupDone`, `preMigratedV2`, `targetSalt`, `targetWrapPw`, and `targetKdf`. Zero plaintext password, DEK, KEK, or raw key material is persisted.
    - Always increments `authGeneration` and keeps `NativeVaultSession` locked.
 
 ---
@@ -77,8 +78,8 @@
 | `npm test` (`vitest run`) | **PASS** | 10 test files, **135 passed**, 1 skipped (`importXml.test.ts`), 0 failed |
 | `npm run build` | **PASS** | `dist/` built cleanly |
 | `npx cap sync android && node scripts/apply-native.mjs` | **PASS** | Synced cleanly (incl. `androidTest`) |
-| `./gradlew testDebugUnitTest --no-daemon` | **PASS** | **48/48 passed** (0 skipped): `RestoreRecoveryTest` 8/8, `MigrationRecoveryTest` 7/7, `BackupIntegrityTest` 5/5, `ClipboardClearPolicyTest` 1/1, `FieldClassifierTest` 8/8, `MergePathValidationTest` 1/1, `NativeSecurityAuditTest` 2/2, `NativeTotpTest` 5/5, `NativeVaultSessionConcurrencyTest` 4/4, `VaultDaoTest` 6/6, `ExampleUnitTest` 1/1 |
-| `./gradlew testReleaseUnitTest --no-daemon` | **PASS** | **48/48 passed** (0 skipped): exact same 11 suites |
+| `./gradlew testDebugUnitTest --no-daemon` | **PASS** | **52/52 passed** (0 skipped): `RestoreRecoveryTest` 12/12, `MigrationRecoveryTest` 7/7, `BackupIntegrityTest` 5/5, `ClipboardClearPolicyTest` 1/1, `FieldClassifierTest` 8/8, `MergePathValidationTest` 1/1, `NativeSecurityAuditTest` 2/2, `NativeTotpTest` 5/5, `NativeVaultSessionConcurrencyTest` 4/4, `VaultDaoTest` 6/6, `ExampleUnitTest` 1/1 |
+| `./gradlew testReleaseUnitTest --no-daemon` | **PASS** | **52/52 passed** (0 skipped): exact same 11 suites |
 | `./gradlew compileDebugAndroidTestKotlin --no-daemon` | **PASS** | `SqlCipherBackupAndMigrationAndroidTest.kt` compiled cleanly |
 | Android instrumentation execution (`connectedDebugAndroidTest`) | **NOT RUN** | No Android emulator/device attached (`adb devices` empty) |
 | `./gradlew assembleDebug --no-daemon` | **PASS** | `app-debug.apk` built cleanly |

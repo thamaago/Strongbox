@@ -231,7 +231,8 @@ object RestoreCoordinator {
                 RecoveryOutcome.RolledBackToOriginal
             }
 
-            RestoreState.RESTORE_VERIFICATION_PASSED -> {
+            RestoreState.RESTORE_VERIFICATION_PASSED,
+            RestoreState.RESTORE_COMPLETED -> {
                 if (!dbFile.exists() || BackupVerifier.sha256File(dbFile) != loaded.stagedSha256) {
                     return RecoveryOutcome.HoldAmbiguous("restored_db_mismatch")
                 }
@@ -240,13 +241,6 @@ object RestoreCoordinator {
                         return RecoveryOutcome.HoldAmbiguous("restored_metadata_mismatch")
                     }
                 }
-                if (preRestoreFile.exists()) preRestoreFile.delete()
-                if (stagedImportFile.exists()) stagedImportFile.delete()
-                journalFile.delete()
-                RecoveryOutcome.CompletedForward
-            }
-
-            RestoreState.RESTORE_COMPLETED -> {
                 if (preRestoreFile.exists()) preRestoreFile.delete()
                 if (stagedImportFile.exists()) stagedImportFile.delete()
                 journalFile.delete()

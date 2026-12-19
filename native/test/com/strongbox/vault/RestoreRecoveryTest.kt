@@ -237,4 +237,80 @@ class RestoreRecoveryTest {
         assertTrue(preRestoreFile.exists())
         assertTrue(journalFile.exists())
     }
+
+    @Test
+    fun crashAfterRestoreCompletedVerifiesForwardWithoutRollback() {
+        val (meta, _) = runCrashAt(RestoreState.RESTORE_COMPLETED)
+        assertTrue(preRestoreFile.exists())
+        assertTrue(journalFile.exists())
+
+        val out = RestoreCoordinator.recoverPendingRestore(dbFile, stagedFile, preRestoreFile, journalFile, signer, meta)
+        assertEquals(RecoveryOutcome.CompletedForward, out)
+        assertTrue(dbFile.readBytes().contentEquals(newDbBytes))
+        assertEquals("newSalt", meta.snap.salt)
+        assertFalse(preRestoreFile.exists())
+        assertFalse(stagedFile.exists())
+        assertFalse(journalFile.exists())
+    }
+
+    @Test
+    fun restoreCompletedWithMissingOrCorruptedRollbackStillCompletesForwardIfDbAndMetaValid() {
+        val (meta, _) = runCrashAt(RestoreState.RESTORE_COMPLETED)
+        // Missing preRestoreFile after RESTORE_COMPLETED (simulates crash mid-cleanup)
+        preRestoreFile.delete()
+        stagedFile.delete()
+        val outMissing = RestoreCoordinator.recoverPendingRestore(dbFile, stagedFile, preRestoreFile, journalFile, signer, meta)
+        assertEquals(RecoveryOutcome.CompletedForward, outMissing)
+        assertTrue(dbFile.readBytes().contentEquals(newDbBytes))
+        assertFalse(journalFile.exists())
+
+        // Corrupted preRestoreFile after RESTORE_COMPLETED
+        stagedFile.writeBytes(newDbBytes)
+        dbFile.writeBytes(oldDbBytes)
+        val (meta2, _) = runCrashAt(RestoreState.RESTORE_COMPLETED)
+        preRestoreFile.writeBytes("CORRUPT_ROLLBACK".toByteArray())
+        val outCorrupt = RestoreCoordinator.recoverPendingRestore(dbFile, stagedFile, preRestoreFile, journalFile, signer, meta2)
+        assertEquals(RecoveryOutcome.CompletedForward, outCorrupt)
+        assertTrue(dbFile.readBytes().contentEquals(newDbBytes))
+        assertFalse(preRestoreFile.exists())
+        assertFalse(journalFile.exists())
+    }
+
+    @Test
+    fun restoreCompletedWithDbOrMetadataMismatchHoldsAndPreservesArtifacts() {
+        // DB mismatch while journal says RESTORE_COMPLETED
+        val (metaDbBad, _) = runCrashAt(RestoreState.RESTORE_COMPLETED)
+        dbFile.writeBytes(oldDbBytes)
+        val heldDb = RestoreCoordinator.recoverPendingRestore(dbFile, stagedFile, preRestoreFile, journalFile, signer, metaDbBad)
+        assertEquals(RecoveryOutcome.HoldAmbiguous("restored_db_mismatch"), heldDb)
+        assertTrue(preRestoreFile.exists())
+        assertTrue(journalFile.exists())
+
+        // Metadata mismatch while journal says RESTORE_COMPLETED
+        stagedFile.writeBytes(newDbBytes)
+        dbFile.writeBytes(oldDbBytes)
+        val (metaBad, _) = runCrashAt(RestoreState.RESTORE_COMPLETED)
+        metaBad.snap = preMeta
+        val heldMeta = RestoreCoordinator.recoverPendingRestore(dbFile, stagedFile, preRestoreFile, journalFile, signer, metaBad)
+        assertEquals(RecoveryOutcome.HoldAmbiguous("restored_metadata_mismatch"), heldMeta)
+        assertTrue(preRestoreFile.exists())
+        assertTrue(journalFile.exists())
+    }
+
+    @Test
+    fun journalHmacCoversMetadataSnapshotsAndContainsNoSecrets() {
+        val (meta, _) = runCrashAt(RestoreState.RESTORE_COMPLETED)
+        val raw = journalFile.readText(Charsets.UTF_8)
+        assertFalse(raw.contains("dek"))
+        assertFalse(raw.contains("kek"))
+        assertFalse(raw.contains("password"))
+
+        // Tamper with a metadata snapshot field (targetSalt) without re-signing
+        val tampered = raw.replace("\"targetSalt\":\"newSalt\"", "\"targetSalt\":\"evilSalt\"")
+        journalFile.writeText(tampered)
+        val out = RestoreCoordinator.recoverPendingRestore(dbFile, stagedFile, preRestoreFile, journalFile, signer, meta)
+        assertEquals(RecoveryOutcome.HoldAmbiguous("restore_journal_hmac_invalid"), out)
+        assertTrue(preRestoreFile.exists())
+        assertTrue(journalFile.exists())
+    }
 }
