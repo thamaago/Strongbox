@@ -527,4 +527,240 @@ class NativeHibpTest {
         assertEquals(NativeHibp.STATUS_CLEAN, result.status)
         assertEquals(0, result.checkedCount)
     }
+
+    private fun awaitQueuedWaiter(timeoutMs: Long = 2_000L): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            if (NativeVaultSession.hasQueuedSessionLockWaiters()) return true
+            Thread.yield()
+        }
+        return false
+    }
+
+    @Test
+    fun wipeBlocksWhileAuditPublicationHoldsSessionLock() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 6 }))
+        val coord = NativeHibp.AuditCoordinator()
+        val token = coord.tryBeginRun(
+            NativeVaultSession.currentSessionEpoch(),
+            NativeVaultSession.currentGeneration(),
+            VaultDao.currentAuditDataRevision(),
+        )!!
+
+        val enteredPublish = CountDownLatch(1)
+        val allowPublishFinish = CountDownLatch(1)
+        val wipeFinished = CountDownLatch(1)
+        val published = AtomicBoolean(false)
+        val outcomeRef = AtomicReference<NativeHibp.PublishOutcome>()
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val publishFuture = pool.submit {
+                val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                    enteredPublish.countDown()
+                    assertTrue(allowPublishFinish.await(5, TimeUnit.SECONDS))
+                    coord.tryPublish(
+                        token = token,
+                        isUnlocked = unlocked,
+                        currentEpoch = epoch,
+                        currentGen = gen,
+                        currentDataRevision = VaultDao.currentAuditDataRevision(),
+                        onPublish = { published.set(true) },
+                    )
+                }
+                outcomeRef.set(outcome)
+                coord.finishRun(token)
+            }
+
+            assertTrue(enteredPublish.await(5, TimeUnit.SECONDS))
+
+            val wipeFuture = pool.submit {
+                NativeVaultSession.wipeForTest(tempDbFile)
+                wipeFinished.countDown()
+            }
+
+            assertTrue("wipe thread must enter sessionLock wait queue", awaitQueuedWaiter())
+            assertFalse(
+                "wipe must remain blocked while audit publication holds sessionLock",
+                wipeFinished.await(150, TimeUnit.MILLISECONDS),
+            )
+
+            allowPublishFinish.countDown()
+            publishFuture.get(5, TimeUnit.SECONDS)
+            wipeFuture.get(5, TimeUnit.SECONDS)
+
+            assertTrue(published.get())
+            assertEquals(NativeHibp.PublishOutcome.PUBLISHED, outcomeRef.get())
+            assertFalse(tempDbFile.exists())
+            assertFalse(NativeVaultSession.isUnlocked())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun auditPublicationBlocksWhileWipeHoldsSessionLock() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 7 }))
+        val coord = NativeHibp.AuditCoordinator()
+        val token = coord.tryBeginRun(
+            NativeVaultSession.currentSessionEpoch(),
+            NativeVaultSession.currentGeneration(),
+            VaultDao.currentAuditDataRevision(),
+        )!!
+
+        val enteredWipe = CountDownLatch(1)
+        val allowWipeDelete = CountDownLatch(1)
+        val publishFinished = CountDownLatch(1)
+        val published = AtomicBoolean(false)
+        val outcomeRef = AtomicReference<NativeHibp.PublishOutcome>()
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val wipeFuture = pool.submit {
+                NativeVaultSession.wipeForTest(
+                    dbFile = tempDbFile,
+                    onBeforeDelete = {
+                        enteredWipe.countDown()
+                        assertTrue(allowWipeDelete.await(5, TimeUnit.SECONDS))
+                    },
+                )
+            }
+
+            assertTrue(enteredWipe.await(5, TimeUnit.SECONDS))
+
+            val publishFuture = pool.submit {
+                val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                    coord.tryPublish(
+                        token = token,
+                        isUnlocked = unlocked,
+                        currentEpoch = epoch,
+                        currentGen = gen,
+                        currentDataRevision = VaultDao.currentAuditDataRevision(),
+                        onPublish = { published.set(true) },
+                    )
+                }
+                outcomeRef.set(outcome)
+                publishFinished.countDown()
+            }
+
+            assertTrue("publish thread must enter sessionLock wait queue", awaitQueuedWaiter())
+            assertFalse(
+                "audit publication must remain blocked while wipe holds sessionLock",
+                publishFinished.await(150, TimeUnit.MILLISECONDS),
+            )
+
+            allowWipeDelete.countDown()
+            wipeFuture.get(5, TimeUnit.SECONDS)
+            publishFuture.get(5, TimeUnit.SECONDS)
+
+            assertFalse(published.get())
+            assertEquals(NativeHibp.PublishOutcome.STALE_SESSION, outcomeRef.get())
+            assertFalse(tempDbFile.exists())
+        } finally {
+            coord.finishRun(token)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun openCannotInterleaveBetweenWipeCloseAndFileDeletion() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 8 }))
+        val walFile = File(tempDbFile.path + "-wal").apply { writeText("wal") }
+        val shmFile = File(tempDbFile.path + "-shm").apply { writeText("shm") }
+        val journalFile = File(tempDbFile.path + "-journal").apply { writeText("journal") }
+
+        val enteredWipe = CountDownLatch(1)
+        val allowWipeDelete = CountDownLatch(1)
+        val openFinished = CountDownLatch(1)
+        val fileExistedDuringOpen = AtomicBoolean(false)
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val wipeFuture = pool.submit {
+                NativeVaultSession.wipeForTest(
+                    dbFile = tempDbFile,
+                    onBeforeDelete = {
+                        enteredWipe.countDown()
+                        assertTrue(allowWipeDelete.await(5, TimeUnit.SECONDS))
+                    },
+                )
+            }
+
+            assertTrue(enteredWipe.await(5, TimeUnit.SECONDS))
+
+            val openFuture = pool.submit {
+                NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 8 })
+                fileExistedDuringOpen.set(tempDbFile.exists())
+                openFinished.countDown()
+            }
+
+            assertTrue("open thread must enter sessionLock wait queue", awaitQueuedWaiter())
+            assertFalse(
+                "openWithDekFile must not interleave before wipe finishes deleting DB files",
+                openFinished.await(150, TimeUnit.MILLISECONDS),
+            )
+
+            allowWipeDelete.countDown()
+            wipeFuture.get(5, TimeUnit.SECONDS)
+            openFuture.get(5, TimeUnit.SECONDS)
+
+            assertFalse("open must only observe DB file after wipe deleted it", fileExistedDuringOpen.get())
+            assertFalse(walFile.exists())
+            assertFalse(shmFile.exists())
+            assertFalse(journalFile.exists())
+        } finally {
+            walFile.delete()
+            shmFile.delete()
+            journalFile.delete()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun completedWipeInvalidatesOldHibpSessionAndDeletesSidecars() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 9 }))
+        val walFile = File(tempDbFile.path + "-wal").apply { writeText("wal") }
+        val shmFile = File(tempDbFile.path + "-shm").apply { writeText("shm") }
+        val journalFile = File(tempDbFile.path + "-journal").apply { writeText("journal") }
+
+        val coord = NativeHibp.AuditCoordinator()
+        val token = coord.tryBeginRun(
+            NativeVaultSession.currentSessionEpoch(),
+            NativeVaultSession.currentGeneration(),
+            VaultDao.currentAuditDataRevision(),
+        )!!
+        val metadataCleared = AtomicBoolean(false)
+
+        try {
+            NativeVaultSession.wipeForTest(
+                dbFile = tempDbFile,
+                onClearMetadata = { metadataCleared.set(true) },
+            )
+            assertTrue(metadataCleared.get())
+            assertFalse(tempDbFile.exists())
+            assertFalse(walFile.exists())
+            assertFalse(shmFile.exists())
+            assertFalse(journalFile.exists())
+            assertFalse(NativeVaultSession.isUnlocked())
+
+            var published = false
+            val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                coord.tryPublish(
+                    token = token,
+                    isUnlocked = unlocked,
+                    currentEpoch = epoch,
+                    currentGen = gen,
+                    currentDataRevision = VaultDao.currentAuditDataRevision(),
+                    onPublish = { published = true },
+                )
+            }
+            assertEquals(NativeHibp.PublishOutcome.STALE_SESSION, outcome)
+            assertFalse(published)
+        } finally {
+            walFile.delete()
+            shmFile.delete()
+            journalFile.delete()
+            coord.finishRun(token)
+        }
+    }
 }

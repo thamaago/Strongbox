@@ -619,37 +619,70 @@ object NativeVaultSession {
         }
     }
 
-    fun lock() {
-        sessionLock.withLock {
-            authGeneration++
-            try {
-                dbHandle?.close()
-            } catch (_: Exception) {
-            }
-            dbHandle = null
-            zero(unlockedDek)
-            unlockedDek = null
+    /** Hanya dipanggil saat `sessionLock` sudah dipegang. */
+    private fun lockSessionLocked() {
+        authGeneration++
+        try {
+            dbHandle?.close()
+        } catch (_: Exception) {
+        }
+        dbHandle = null
+        zero(unlockedDek)
+        unlockedDek = null
+    }
+
+    /** Hapus file database beserta sidecar journal/WAL/SHM saat `sessionLock` dipegang. */
+    private fun deleteDatabaseFilesLocked(db: File) {
+        for (suffix in listOf("", "-journal", "-wal", "-shm")) {
+            File(db.path + suffix).delete()
         }
     }
 
-    fun wipe(context: Context) {
-        lock()
-        try {
-            val db = context.getDatabasePath(DB_NAME)
-            for (suffix in listOf("", "-journal", "-wal", "-shm")) {
-                File(db.path + suffix).delete()
-            }
-        } catch (_: Exception) {
-        }
-        try {
-            KeyStore.getInstance(KS_PROVIDER).apply { load(null) }.deleteEntry(BIO_KEY_ALIAS)
-        } catch (_: Exception) {
-        }
-        try {
-            context.getSharedPreferences("MY_SHARED_PREF", Context.MODE_PRIVATE).edit().clear().apply()
-        } catch (_: Exception) {
+    fun lock() {
+        sessionLock.withLock {
+            lockSessionLocked()
         }
     }
+
+    /**
+     * Seluruh siklus wipe berjalan atomik di bawah `sessionLock` tunggal:
+     * close handle -> zeroize DEK -> naikkan `authGeneration` -> hapus file DB & sidecar
+     * -> hapus kunci biometrik -> bersihkan metadata vault & metadata audit.
+     */
+    fun wipe(context: Context) {
+        sessionLock.withLock {
+            lockSessionLocked()
+            try {
+                deleteDatabaseFilesLocked(context.getDatabasePath(DB_NAME))
+            } catch (_: Exception) {
+            }
+            try {
+                KeyStore.getInstance(KS_PROVIDER).apply { load(null) }.deleteEntry(BIO_KEY_ALIAS)
+            } catch (_: Exception) {
+            }
+            try {
+                context.getSharedPreferences("MY_SHARED_PREF", Context.MODE_PRIVATE).edit().clear().apply()
+            } catch (_: Exception) {
+            }
+            try {
+                context.getSharedPreferences("strongbox_audit_meta", Context.MODE_PRIVATE).edit().clear().apply()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Hanya untuk pengujian JVM deterministik atas bagian kritis `wipe()` di bawah `sessionLock`. */
+    internal fun wipeForTest(dbFile: File, onBeforeDelete: () -> Unit = {}, onClearMetadata: () -> Unit = {}) {
+        sessionLock.withLock {
+            lockSessionLocked()
+            onBeforeDelete()
+            deleteDatabaseFilesLocked(dbFile)
+            onClearMetadata()
+        }
+    }
+
+    /** Hanya untuk pengujian JVM deterministik guna memastikan thread pesaing benar-benar mengantre di `sessionLock`. */
+    internal fun hasQueuedSessionLockWaiters(): Boolean = sessionLock.hasQueuedThreads()
 
     private fun rawKey(dek: ByteArray): String = "x'${hex(dek)}'"
     private fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }

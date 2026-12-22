@@ -50,7 +50,7 @@ Diimplementasikan di `native/java/com/strongbox/vault/NativeHibp.kt` dan diorkes
 1. **Persiapan `CandidateDigest` di Dalam Lock DB (Zero Plaintext Retention During Network I/O):**
    - `NativeHibp.prepareDigests(VaultDao.listAuditCandidatesForNative(ex))` dijalankan **di dalam** `NativeVaultSession.withDatabase { ... }`.
    - Setiap kandidat dikonversi menjadi `CandidateDigest(entryId, entryTitle, label, prefix, suffix)` dengan `toString()` disamarkan (`CandidateDigest(entryId=..., label=...)`). Tidak ada referensi ke `AuditCandidate` maupun plaintext `value` yang ditahan selama I/O jaringan HTTPS.
-   - SHA-1 dihitung lokal (`sha1HexUpper`) dengan zeroization buffer mutable `bytes`, `hash`, dan `chars` di blok `finally`.
+   - SHA-1 dihitung lokal melalui `sha1PrefixAndSuffix()` yang mengekstrak `String(chars, 0, 5)` dan `String(chars, 5, 35)` langsung dari buffer `CharArray` mutable (tanpa mengalokasikan `String` hex 40-karakter penuh) dengan zeroization buffer `bytes`, `hash`, dan `chars` di blok `finally`.
    - Lock database (`sessionLock`) dilepas segera sebelum request HTTPS pertama dimulai.
    - *Catatan memori:* `String` Kotlin/JVM immutable dari SQLite cursor tidak dapat dijamin terhapus secara aman dari heap JVM/ART.
 2. **Protokol Jaringan K-Anonymity:**
@@ -59,7 +59,8 @@ Diimplementasikan di `native/java/com/strongbox/vault/NativeHibp.kt` dan diorkes
    - Prefix unik dideduplikasi (`LinkedHashSet`); pencocokan sufiks 35 karakter dilakukan 100% lokal; baris padding `count == 0` diabaikan.
    - `prefixResults` dibersihkan pada blok `finally`.
    - **Fail-safe semantics:** setiap kegagalan fetch (offline, timeout, HTTP non-200, respons terlalu besar/tidak valid) menaikkan `unavailableCount` dan menghasilkan `status: "unavailable"` kecuali ada kebocoran yang sudah terkonfirmasi; request gagal **tidak pernah** dilaporkan sebagai `"clean"`.
-3. **Validasi `authGeneration` & `auditDataRevision` (Stale Snapshot Rejection):**
+3. **Validasi `sessionEpoch`, `authGeneration` & `auditDataRevision` (Stale Snapshot Rejection):**
+   - `NativeVaultSession` membangkitkan `sessionEpoch` unik (`UUID.randomUUID().toString()`) per proses untuk mencegah tabrakan counter setelah restart proses.
    - `VaultDao` memelihara penghitung revisi `AtomicLong auditDataRevision`.
    - Setiap mutasi yang dapat mengubah himpunan secret audit memanggil `bumpAuditDataRevision()` setelah transaksi commit:
      - `VaultDao.saveEntry()` (buat/edit entri & field)
@@ -67,15 +68,15 @@ Diimplementasikan di `native/java/com/strongbox/vault/NativeHibp.kt` dan diorkes
      - `VaultDao.bulkDeleteEntries()` (hapus massal)
      - `NativeMergeEngine.executeMergeTransaction()` (saat `entriesFromRemote > 0 || entriesDeleted > 0`)
    - `VaultDao.deleteGroup()` hanya memindahkan entri ke `reassignToId` tanpa menghapus entri/secret sehingga tidak mengubah kandidat audit.
-   - Operasi lock, unlock, restore, dan re-key menaikkan `NativeVaultSession.authGeneration++`.
-   - `runHibpBreachCheck()` menangkap `(startGen, startDataRevision)` saat snapshot dan memvalidasi ulang `isUnlocked`, `authGeneration`, dan `auditDataRevision` sebelum/sesudah setiap fetch prefix serta saat publikasi.
+   - Operasi `lock`, `unlock`, `restore`, re-key, dan `wipe` menaikkan `NativeVaultSession.authGeneration++` di bawah `sessionLock`. Seluruh siklus `wipe()` (tutup handle, zeroize DEK, naikkan `authGeneration`, hapus DB beserta sidecar `-journal`/`-wal`/`-shm`, hapus kunci biometrik, dan bersihkan metadata `MY_SHARED_PREF` + `strongbox_audit_meta`) berjalan atomik di bawah `sessionLock` tunggal melalui helper `lockSessionLocked()`.
+   - `runHibpBreachCheck()` menangkap `(startEpoch, startGen, startDataRevision)` saat snapshot dan memvalidasi ulang `isUnlocked`, `sessionEpoch`, `authGeneration`, dan `auditDataRevision` sebelum/sesudah setiap fetch prefix serta saat publikasi atomik.
 4. **Single-Flight Coordinator, `runId` Monotonik & Publikasi Atomik:**
    - `NativeHibp.AuditCoordinator` membatasi maksimum **1** audit HIBP aktif (`inFlight: AtomicBoolean`). Permintaan kedua yang datang paralel langsung ditolak dengan `"audit_in_progress"`.
    - Setiap run memperoleh `runId` monotonik (`AtomicLong`).
-   - Publikasi hasil dijaga `synchronized(publishLock)` di `AuditCoordinator.tryPublish(...)`, memverifikasi `isUnlocked && currentGen == token.startGen`, `currentDataRevision == token.startDataRevision`, dan `token.runId > latestPublishedRunId`.
+   - Validasi akhir dan publikasi persisten dijalankan secara atomik di bawah `NativeVaultSession.withAuditPublication()` dengan urutan kunci tunggal `NativeVaultSession.sessionLock` → `AuditCoordinator.publishLock`, memverifikasi `isUnlocked && currentEpoch == token.startEpoch && currentGen == token.startGen`, `currentDataRevision == token.startDataRevision`, dan `token.runId > latestPublishedRunId`.
    - Jika kondisi gagal, hasil dibuang dan tidak pernah menimpa status audit terbaru. Slot `inFlight` selalu dilepas di blok `finally`.
 5. **Semantik Error & Pembatalan Aktual:**
-   - `"vault_locked"`: vault terkunci atau `authGeneration` berubah sebelum/selama/setelah scan.
+   - `"vault_locked"`: vault terkunci, di-wipe, atau `sessionEpoch`/`authGeneration` berubah sebelum/selama/setelah scan.
    - `"audit_stale"`: `auditDataRevision` berubah atau run lebih baru sudah terbit (`STALE_DATA` / `STALE_RUN`).
    - `"audit_in_progress"`: sudah ada audit HIBP lain yang sedang berjalan.
    - `"hibp_failed"`: kegagalan tak terduga selain kasus di atas.
@@ -126,8 +127,8 @@ Pemindaian statis di `src/`, `native/`, dan `docs/hardening/PHASE_02_API_CONTRAC
 | `npm test` (Vitest) | PASS | 10 files, **137 passed**, 1 skipped (`importXml.test.ts`) |
 | `npm run build` | PASS | Vite production build sukses |
 | `npx cap sync android` + `node scripts/apply-native.mjs` | PASS | Kotlin sources, unit tests, dan androidTest tersalin bersih |
-| `./gradlew testDebugUnitTest --no-daemon` | PASS | **73/73 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 17/17, `NativeSecurityAuditTest`: 6/6) |
-| `./gradlew testReleaseUnitTest --no-daemon` | PASS | **73/73 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 17/17, `NativeSecurityAuditTest`: 6/6) |
+| `./gradlew testDebugUnitTest --no-daemon` | PASS | **77/77 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 21/21, `NativeSecurityAuditTest`: 6/6) |
+| `./gradlew testReleaseUnitTest --no-daemon` | PASS | **77/77 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 21/21, `NativeSecurityAuditTest`: 6/6) |
 | `./gradlew assembleDebug --no-daemon` | PASS | APK debug berhasil dibangun |
 | `./gradlew bundleRelease --no-daemon` | PASS | AAB release lokal (unsigned) berhasil dibangun |
 | Static secret-boundary scan | PASS | 0 referensi kode aktif ke simbol usang/terlarang |
@@ -170,6 +171,7 @@ Pemindaian statis di `src/`, `native/`, dan `docs/hardening/PHASE_02_API_CONTRAC
 2. **Real-Device Verification:** `connectedDebugAndroidTest` dan pengujian jaringan HIBP nyata di perangkat Android belum dijalankan karena sandbox tidak memiliki emulator/perangkat.
 3. **WebAuthn Scope:** Implementasi native WebAuthn (`BE`/`BS`, `sign_count`, interoperabilitas Credential Manager) tetap ditahan hingga keputusan protokol terpisah disetujui.
 4. **Release Signing:** AAB lokal dibuat unsigned; secret `ANDROID_KEYSTORE_*` belum dikonfigurasi di GitHub Actions.
+5. **Pre-existing Test Note:** `tests/importSpass.test.ts` sempat gagal 1× karena kebetulan byte padding PKCS#7 valid (peluang ~1/256 pada kunci acak AES-CBC untuk password salah) dan lulus bersih pada eksekusi ulang (137 passed, 1 skipped).
 
 ---
 
@@ -198,10 +200,22 @@ Tidak ada perubahan skema database maupun format kriptografi pada checkpoint ini
    - `NativeHibp.isPersistedMetadataFresh(...)` mensyaratkan kecocokan `sessionEpoch`, `authGeneration`, dan `dataRevision`, mencegah tabrakan counter `0` setelah restart proses.
 4. **SHA-1 Temporary String Hardening (`sha1PrefixAndSuffix`):**
    - `prepareDigests()` mengekstrak `String(chars, 0, 5)` dan `String(chars, 5, 35)` langsung dari buffer `CharArray` mutable tanpa pernah membuat `String` hex 40-karakter penuh. Buffer `bytes`, `hash`, dan `chars` di-zeroize di blok `finally`.
-5. **Deterministic Latch Regression Tests (`NativeHibpTest.kt` — 17/17 pass):**
+5. **Deterministic Latch Regression Tests (`NativeHibpTest.kt` — 21/21 pass):**
    - `databaseMutationBlocksDuringAtomicAuditPublication` (latch membuktikan mutasi DB terblokir selama `withAuditPublication`).
    - `lockAttemptBlocksDuringAtomicAuditPublication` (latch membuktikan `lock()` terblokir selama `withAuditPublication`).
    - `mutationImmediatelyBeforePublicationRejectsAtomically` (`STALE_DATA`).
    - `sessionGenerationChangeBeforePublicationRejectsAtomically` (`STALE_SESSION`).
    - `processSessionEpochChangeInvalidatesPersistedMetadataAndInFlightRun` (menolak counter `0/0` pasca-restart).
    - `sha1PrefixAndSuffixMatchesKnownVector`, single-flight concurrency, dan pencegahan overwrite `STALE_RUN`.
+
+---
+
+## 13. Final `wipe()` Synchronization Fix
+
+- **Root Cause:** `NativeVaultSession.wipe()` sebelumnya memanggil `lock()` lalu menghapus file database dan sidecar di luar `sessionLock`, membuka celah bagi `openWithDekFile()` atau operasi lain untuk menyisip sebelum penghapusan selesai.
+- **Fix (`NativeVaultSession.kt`):** Mengekstrak helper internal `lockSessionLocked()` dan `deleteDatabaseFilesLocked()`, lalu membungkus **seluruh** siklus `wipe()` (tutup handle DB, zeroize DEK, naikkan `authGeneration`, hapus DB + `-journal`/`-wal`/`-shm`, hapus kunci biometrik, dan bersihkan `MY_SHARED_PREF` + `strongbox_audit_meta`) di dalam satu blok `sessionLock.withLock`. Tidak ada lock baru maupun nested lock.
+- **Regression Tests (`NativeHibpTest.kt` — memverifikasi `hasQueuedSessionLockWaiters()` sebelum asersi blok):**
+  - `wipeBlocksWhileAuditPublicationHoldsSessionLock`
+  - `auditPublicationBlocksWhileWipeHoldsSessionLock`
+  - `openCannotInterleaveBetweenWipeCloseAndFileDeletion`
+  - `completedWipeInvalidatesOldHibpSessionAndDeletesSidecars`
