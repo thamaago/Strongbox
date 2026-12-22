@@ -1,11 +1,20 @@
 package com.strongbox.vault
 
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class NativeHibpTest {
 
@@ -14,9 +23,50 @@ class NativeHibpTest {
     private val pwPrefix = pwHash.substring(0, 5)
     private val pwSuffix = pwHash.substring(5)
 
+    private class FakeDbHandle : NativeVaultSession.DbHandle {
+        @Volatile
+        private var open = true
+        override val isOpen: Boolean get() = open
+        override fun close() { open = false }
+        override fun flushWal() {}
+        override fun attach(path: String, alias: String, keyHex: String) {}
+        override fun detach(alias: String) {}
+        override fun asSqlCipher(): SQLiteDatabase? = null
+    }
+
+    private lateinit var tempDbFile: File
+    private lateinit var originalEpoch: String
+
+    @Before
+    fun setUp() {
+        originalEpoch = NativeVaultSession.currentSessionEpoch()
+        tempDbFile = File.createTempFile("strongbox-hibp-sync-test", ".db")
+        NativeVaultSession.setOpenerForTest(object : NativeVaultSession.DbOpener {
+            override fun openWithRawKey(dbFile: File, rawKey: String): NativeVaultSession.DbHandle = FakeDbHandle()
+            override fun openWithPassphraseAndRekey(
+                dbFile: File,
+                oldPassword: String,
+                newRawKey: String
+            ): NativeVaultSession.DbHandle = FakeDbHandle()
+        })
+        NativeVaultSession.lock()
+    }
+
+    @After
+    fun tearDown() {
+        NativeVaultSession.lock()
+        NativeVaultSession.setOpenerForTest(null)
+        NativeVaultSession.rotateSessionEpochForTest(originalEpoch)
+        tempDbFile.delete()
+    }
+
     @Test
-    fun sha1MatchesKnownVector() {
-        assertEquals(pwHash, NativeHibp.sha1HexUpper("password"))
+    fun sha1PrefixAndSuffixMatchesKnownVector() {
+        val (prefix, suffix) = NativeHibp.sha1PrefixAndSuffix("password")
+        assertEquals(pwPrefix, prefix)
+        assertEquals(pwSuffix, suffix)
+        assertEquals(5, prefix.length)
+        assertEquals(35, suffix.length)
     }
 
     @Test
@@ -28,7 +78,6 @@ class NativeHibpTest {
         assertEquals(1, digests.size)
         val d = digests[0]
 
-        // Pastikan class CandidateDigest tidak menyimpan field AuditCandidate / value plaintext.
         val fields = d.javaClass.declaredFields.map { it.type to it.name }
         assertFalse(fields.any { it.first == NativeSecurityAudit.AuditCandidate::class.java })
         assertFalse(fields.any { it.second == "value" || it.second == "candidate" })
@@ -99,8 +148,7 @@ class NativeHibpTest {
 
     @Test
     fun mixedSuccessAndFailureWithNoBreachReturnsUnavailableNeverClean() {
-        val hashA = NativeHibp.sha1HexUpper("Alpha!9xQ2#mZ")
-        val prefixA = hashA.substring(0, 5)
+        val (prefixA, _) = NativeHibp.sha1PrefixAndSuffix("Alpha!9xQ2#mZ")
         val result = NativeHibp.checkCandidates(
             candidates = listOf(
                 NativeSecurityAudit.AuditCandidate("e1", "A", "Password", "Alpha!9xQ2#mZ"),
@@ -125,7 +173,6 @@ class NativeHibpTest {
             NativeHibp.checkPreparedDigests(
                 digests = digests,
                 fetcher = {
-                    // Simulasikan edit password yang menaikkan revisi data di tengah request.
                     VaultDao.bumpAuditDataRevision()
                     "00000000000000000000000000000000000:0\n"
                 },
@@ -140,16 +187,17 @@ class NativeHibpTest {
     @Test
     fun entryDeletedDuringHibpDiscardsStaleResult() {
         val coord = NativeHibp.AuditCoordinator()
+        val epoch = "epoch-1"
         val revBefore = VaultDao.currentAuditDataRevision()
-        val token = coord.tryBeginRun(startGen = 1L, startDataRevision = revBefore)
+        val token = coord.tryBeginRun(startEpoch = epoch, startGen = 1L, startDataRevision = revBefore)
         assertNotNull(token)
         try {
-            // Simulasikan penghapusan entri yang menaikkan revisi data.
             VaultDao.bumpAuditDataRevision()
             var published = false
             val outcome = coord.tryPublish(
                 token = token!!,
                 isUnlocked = true,
+                currentEpoch = epoch,
                 currentGen = 1L,
                 currentDataRevision = VaultDao.currentAuditDataRevision(),
                 onPublish = { published = true },
@@ -158,6 +206,245 @@ class NativeHibpTest {
             assertFalse(published)
         } finally {
             coord.finishRun(token!!)
+        }
+    }
+
+    @Test
+    fun databaseMutationBlocksDuringAtomicAuditPublication() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 1 }))
+        val coord = NativeHibp.AuditCoordinator()
+        val startEpoch = NativeVaultSession.currentSessionEpoch()
+        val startGen = NativeVaultSession.currentGeneration()
+        val startRev = VaultDao.currentAuditDataRevision()
+        val token = coord.tryBeginRun(startEpoch, startGen, startRev)!!
+
+        val enteredPublish = CountDownLatch(1)
+        val allowPublishFinish = CountDownLatch(1)
+        val mutationStarted = CountDownLatch(1)
+        val mutationFinished = CountDownLatch(1)
+        val published = AtomicBoolean(false)
+        val outcomeRef = AtomicReference<NativeHibp.PublishOutcome>()
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val publishFuture = pool.submit {
+                val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                    enteredPublish.countDown()
+                    assertTrue(allowPublishFinish.await(5, TimeUnit.SECONDS))
+                    coord.tryPublish(
+                        token = token,
+                        isUnlocked = unlocked,
+                        currentEpoch = epoch,
+                        currentGen = gen,
+                        currentDataRevision = VaultDao.currentAuditDataRevision(),
+                        onPublish = { published.set(true) },
+                    )
+                }
+                outcomeRef.set(outcome)
+                coord.finishRun(token)
+            }
+
+            assertTrue(enteredPublish.await(5, TimeUnit.SECONDS))
+
+            val mutationFuture = pool.submit {
+                mutationStarted.countDown()
+                // Simulasi jalur mutasi DB yang berjalan di bawah NativeVaultSession.sessionLock.
+                NativeVaultSession.withSessionHandle {
+                    VaultDao.bumpAuditDataRevision()
+                }
+                mutationFinished.countDown()
+            }
+
+            assertTrue(mutationStarted.await(5, TimeUnit.SECONDS))
+            // Selama publikasi masih memegang sessionLock, mutasi DB harus terblokir.
+            assertFalse(
+                "DB mutation must block while atomic audit publication holds sessionLock",
+                mutationFinished.await(150, TimeUnit.MILLISECONDS),
+            )
+
+            allowPublishFinish.countDown()
+            publishFuture.get(5, TimeUnit.SECONDS)
+            mutationFuture.get(5, TimeUnit.SECONDS)
+
+            assertTrue(published.get())
+            assertEquals(NativeHibp.PublishOutcome.PUBLISHED, outcomeRef.get())
+            assertEquals(startRev + 1, VaultDao.currentAuditDataRevision())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun lockAttemptBlocksDuringAtomicAuditPublication() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 2 }))
+        val coord = NativeHibp.AuditCoordinator()
+        val startEpoch = NativeVaultSession.currentSessionEpoch()
+        val startGen = NativeVaultSession.currentGeneration()
+        val startRev = VaultDao.currentAuditDataRevision()
+        val token = coord.tryBeginRun(startEpoch, startGen, startRev)!!
+
+        val enteredPublish = CountDownLatch(1)
+        val allowPublishFinish = CountDownLatch(1)
+        val lockStarted = CountDownLatch(1)
+        val lockFinished = CountDownLatch(1)
+        val published = AtomicBoolean(false)
+        val outcomeRef = AtomicReference<NativeHibp.PublishOutcome>()
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val publishFuture = pool.submit {
+                val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                    enteredPublish.countDown()
+                    assertTrue(allowPublishFinish.await(5, TimeUnit.SECONDS))
+                    coord.tryPublish(
+                        token = token,
+                        isUnlocked = unlocked,
+                        currentEpoch = epoch,
+                        currentGen = gen,
+                        currentDataRevision = VaultDao.currentAuditDataRevision(),
+                        onPublish = { published.set(true) },
+                    )
+                }
+                outcomeRef.set(outcome)
+                coord.finishRun(token)
+            }
+
+            assertTrue(enteredPublish.await(5, TimeUnit.SECONDS))
+
+            val lockFuture = pool.submit {
+                lockStarted.countDown()
+                NativeVaultSession.lock()
+                lockFinished.countDown()
+            }
+
+            assertTrue(lockStarted.await(5, TimeUnit.SECONDS))
+            assertFalse(
+                "lock() must block while atomic audit publication holds sessionLock",
+                lockFinished.await(150, TimeUnit.MILLISECONDS),
+            )
+
+            allowPublishFinish.countDown()
+            publishFuture.get(5, TimeUnit.SECONDS)
+            lockFuture.get(5, TimeUnit.SECONDS)
+
+            assertTrue(published.get())
+            assertEquals(NativeHibp.PublishOutcome.PUBLISHED, outcomeRef.get())
+            assertFalse(NativeVaultSession.isUnlocked())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun mutationImmediatelyBeforePublicationRejectsAtomically() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 3 }))
+        val coord = NativeHibp.AuditCoordinator()
+        val token = coord.tryBeginRun(
+            NativeVaultSession.currentSessionEpoch(),
+            NativeVaultSession.currentGeneration(),
+            VaultDao.currentAuditDataRevision(),
+        )!!
+        try {
+            // Mutasi commit sebelum withAuditPublication mengambil sessionLock.
+            NativeVaultSession.withSessionHandle {
+                VaultDao.bumpAuditDataRevision()
+            }
+            var published = false
+            val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                coord.tryPublish(
+                    token = token,
+                    isUnlocked = unlocked,
+                    currentEpoch = epoch,
+                    currentGen = gen,
+                    currentDataRevision = VaultDao.currentAuditDataRevision(),
+                    onPublish = { published = true },
+                )
+            }
+            assertEquals(NativeHibp.PublishOutcome.STALE_DATA, outcome)
+            assertFalse(published)
+        } finally {
+            coord.finishRun(token)
+        }
+    }
+
+    @Test
+    fun sessionGenerationChangeBeforePublicationRejectsAtomically() {
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 4 }))
+        val coord = NativeHibp.AuditCoordinator()
+        val token = coord.tryBeginRun(
+            NativeVaultSession.currentSessionEpoch(),
+            NativeVaultSession.currentGeneration(),
+            VaultDao.currentAuditDataRevision(),
+        )!!
+        try {
+            NativeVaultSession.lock()
+            assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 4 }))
+            var published = false
+            val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                coord.tryPublish(
+                    token = token,
+                    isUnlocked = unlocked,
+                    currentEpoch = epoch,
+                    currentGen = gen,
+                    currentDataRevision = VaultDao.currentAuditDataRevision(),
+                    onPublish = { published = true },
+                )
+            }
+            assertEquals(NativeHibp.PublishOutcome.STALE_SESSION, outcome)
+            assertFalse(published)
+        } finally {
+            coord.finishRun(token)
+        }
+    }
+
+    @Test
+    fun processSessionEpochChangeInvalidatesPersistedMetadataAndInFlightRun() {
+        // Simulasi restart proses: authGeneration & dataRevision kembali ke 0.
+        assertFalse(
+            NativeHibp.isPersistedMetadataFresh(
+                savedEpoch = "old-process-epoch",
+                savedGen = 0L,
+                savedRev = 0L,
+                currentEpoch = "new-process-epoch",
+                currentGen = 0L,
+                currentRev = 0L,
+            )
+        )
+        assertTrue(
+            NativeHibp.isPersistedMetadataFresh(
+                savedEpoch = "same-process-epoch",
+                savedGen = 2L,
+                savedRev = 5L,
+                currentEpoch = "same-process-epoch",
+                currentGen = 2L,
+                currentRev = 5L,
+            )
+        )
+
+        assertTrue(NativeVaultSession.openWithDekFile(tempDbFile, ByteArray(32) { 5 }))
+        val coord = NativeHibp.AuditCoordinator()
+        val token = coord.tryBeginRun(
+            NativeVaultSession.currentSessionEpoch(),
+            NativeVaultSession.currentGeneration(),
+            VaultDao.currentAuditDataRevision(),
+        )!!
+        try {
+            NativeVaultSession.rotateSessionEpochForTest("restarted-epoch")
+            var published = false
+            val outcome = NativeVaultSession.withAuditPublication { unlocked, epoch, gen ->
+                coord.tryPublish(
+                    token = token,
+                    isUnlocked = unlocked,
+                    currentEpoch = epoch,
+                    currentGen = gen,
+                    currentDataRevision = VaultDao.currentAuditDataRevision(),
+                    onPublish = { published = true },
+                )
+            }
+            assertEquals(NativeHibp.PublishOutcome.STALE_SESSION, outcome)
+            assertFalse(published)
+        } finally {
+            coord.finishRun(token)
         }
     }
 
@@ -182,39 +469,19 @@ class NativeHibpTest {
     }
 
     @Test
-    fun sessionGenerationChangeDuringHibpRejectsPublish() {
-        val coord = NativeHibp.AuditCoordinator()
-        val token = coord.tryBeginRun(startGen = 10L, startDataRevision = 5L)!!
-        try {
-            var published = false
-            val outcome = coord.tryPublish(
-                token = token,
-                isUnlocked = true,
-                currentGen = 11L, // lock + unlock menaikkan authGeneration
-                currentDataRevision = 5L,
-                onPublish = { published = true },
-            )
-            assertEquals(NativeHibp.PublishOutcome.STALE_SESSION, outcome)
-            assertFalse(published)
-        } finally {
-            coord.finishRun(token)
-        }
-    }
-
-    @Test
     fun twoConcurrentHibpRequestsEnforceSingleFlight() {
         val coord = NativeHibp.AuditCoordinator()
-        val first = coord.tryBeginRun(startGen = 1L, startDataRevision = 0L)
+        val first = coord.tryBeginRun(startEpoch = "ep", startGen = 1L, startDataRevision = 0L)
         assertNotNull(first)
         assertTrue(coord.isRunning())
 
-        val second = coord.tryBeginRun(startGen = 1L, startDataRevision = 0L)
+        val second = coord.tryBeginRun(startEpoch = "ep", startGen = 1L, startDataRevision = 0L)
         assertNull(second)
 
         coord.finishRun(first!!)
         assertFalse(coord.isRunning())
 
-        val third = coord.tryBeginRun(startGen = 1L, startDataRevision = 0L)
+        val third = coord.tryBeginRun(startEpoch = "ep", startGen = 1L, startDataRevision = 0L)
         assertNotNull(third)
         coord.finishRun(third!!)
     }
@@ -222,13 +489,14 @@ class NativeHibpTest {
     @Test
     fun staleRunCannotOverwriteNewerPublishedResult() {
         val coord = NativeHibp.AuditCoordinator()
-        val older = coord.beginRunForTest(startGen = 1L, startDataRevision = 5L)
-        val newer = coord.beginRunForTest(startGen = 1L, startDataRevision = 5L)
+        val older = coord.beginRunForTest(startEpoch = "ep", startGen = 1L, startDataRevision = 5L)
+        val newer = coord.beginRunForTest(startEpoch = "ep", startGen = 1L, startDataRevision = 5L)
 
         var publishedTag = "none"
         val newerOutcome = coord.tryPublish(
             token = newer,
             isUnlocked = true,
+            currentEpoch = "ep",
             currentGen = 1L,
             currentDataRevision = 5L,
             onPublish = { publishedTag = "newer" },
@@ -239,6 +507,7 @@ class NativeHibpTest {
         val olderOutcome = coord.tryPublish(
             token = older,
             isUnlocked = true,
+            currentEpoch = "ep",
             currentGen = 1L,
             currentDataRevision = 5L,
             onPublish = { publishedTag = "older" },

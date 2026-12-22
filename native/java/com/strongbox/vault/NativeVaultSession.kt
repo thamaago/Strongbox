@@ -121,6 +121,7 @@ object NativeVaultSession {
     private var appContext: Context? = null
     private var unlockedDek: ByteArray? = null
     private var dbHandle: DbHandle? = null
+    private var sessionEpoch: String = java.util.UUID.randomUUID().toString()
     private var authGeneration: Long = 0L
     private var opener: DbOpener = DefaultSqlCipherOpener
 
@@ -135,6 +136,14 @@ object NativeVaultSession {
             opener = testOpener ?: DefaultSqlCipherOpener
         }
     }
+
+    internal fun rotateSessionEpochForTest(newEpoch: String = java.util.UUID.randomUUID().toString()): String =
+        sessionLock.withLock {
+            sessionEpoch = newEpoch
+            sessionEpoch
+        }
+
+    fun currentSessionEpoch(): String = sessionLock.withLock { sessionEpoch }
 
     fun currentGeneration(): Long = sessionLock.withLock { authGeneration }
 
@@ -511,6 +520,24 @@ object NativeVaultSession {
         if (handle == null || !handle.isOpen) throw VaultLockedException()
         val sqlDb = handle.asSqlCipher() ?: throw VaultLockedException()
         block(sqlDb)
+    }
+
+    /**
+     * Jalankan validasi akhir & publikasi hasil audit HIBP secara atomik di bawah `sessionLock`.
+     *
+     * Urutan kunci tunggal (mencegah deadlock / lock-order inversion):
+     *   `NativeVaultSession.sessionLock` -> `NativeHibp.AuditCoordinator.publishLock`
+     *
+     * Tidak ada I/O jaringan yang boleh dilakukan di dalam blok ini.
+     * Menjamin mutasi DB (`saveEntry`, `deleteEntry`, `bulkDeleteEntries`, merge) dan
+     * transisi sesi (`lock`, `unlock`, `restore`, re-key, `wipe`) tidak dapat menyisip
+     * di antara validasi akhir dan publikasi persisten.
+     */
+    fun <T> withAuditPublication(
+        block: (isUnlocked: Boolean, sessionEpoch: String, authGeneration: Long) -> T
+    ): T = sessionLock.withLock {
+        val unlocked = unlockedDek != null && dbHandle?.isOpen == true
+        block(unlocked, sessionEpoch, authGeneration)
     }
 
     /** Untuk unit test JVM yang memakai `DbHandle` tiruan. */

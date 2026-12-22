@@ -80,6 +80,7 @@ object NativeHibp {
 
     data class RunToken(
         val runId: Long,
+        val startEpoch: String,
         val startGen: Long,
         val startDataRevision: Long,
     )
@@ -92,10 +93,29 @@ object NativeHibp {
     }
 
     /**
+     * Validasi apakah metadata HIBP yang tersimpan di SharedPreferences masih segar.
+     * `sessionEpoch` unik per proses sehingga counter `authGeneration` dan `dataRevision`
+     * yang kembali ke 0 setelah restart proses tidak pernah bertabrakan dengan metadata lama.
+     */
+    fun isPersistedMetadataFresh(
+        savedEpoch: String?,
+        savedGen: Long,
+        savedRev: Long,
+        currentEpoch: String,
+        currentGen: Long,
+        currentRev: Long,
+    ): Boolean =
+        savedEpoch != null &&
+            savedEpoch == currentEpoch &&
+            savedGen == currentGen &&
+            savedRev == currentRev
+
+    /**
      * Koordinator konkurensi & konsistensi snapshot audit HIBP.
      * - Maksimum 1 audit HIBP aktif (`inFlight` single-flight).
      * - `runId` monotonik mencegah run lama menimpa hasil run baru.
-     * - Memvalidasi `isUnlocked`, `authGeneration`, dan `dataRevision` saat publikasi.
+     * - Urutan kunci: pemanggil wajib memegang `NativeVaultSession.sessionLock`
+     *   saat memanggil `tryPublish(...)` (urutan: `sessionLock -> publishLock`).
      */
     class AuditCoordinator {
         private val inFlight = AtomicBoolean(false)
@@ -104,26 +124,37 @@ object NativeHibp {
         private val activeRunId = AtomicLong(-1L)
         private val publishLock = Any()
 
-        fun tryBeginRun(startGen: Long, startDataRevision: Long): RunToken? {
+        fun tryBeginRun(
+            startEpoch: String,
+            startGen: Long,
+            startDataRevision: Long,
+        ): RunToken? {
             if (!inFlight.compareAndSet(false, true)) return null
             val runId = latestIssuedRunId.incrementAndGet()
             activeRunId.set(runId)
-            return RunToken(runId, startGen, startDataRevision)
+            return RunToken(runId, startEpoch, startGen, startDataRevision)
         }
 
         /** Hanya untuk pengujian deterministik overlap dua run & penolakan hasil basi. */
-        internal fun beginRunForTest(startGen: Long, startDataRevision: Long): RunToken {
+        internal fun beginRunForTest(
+            startEpoch: String,
+            startGen: Long,
+            startDataRevision: Long,
+        ): RunToken {
             val runId = latestIssuedRunId.incrementAndGet()
-            return RunToken(runId, startGen, startDataRevision)
+            return RunToken(runId, startEpoch, startGen, startDataRevision)
         }
 
         fun isSnapshotValid(
             token: RunToken,
             isUnlocked: Boolean,
+            currentEpoch: String,
             currentGen: Long,
             currentDataRevision: Long,
         ): Boolean {
-            if (!isUnlocked || currentGen != token.startGen) return false
+            if (!isUnlocked || currentEpoch != token.startEpoch || currentGen != token.startGen) {
+                return false
+            }
             if (currentDataRevision != token.startDataRevision) return false
             return token.runId > latestPublishedRunId.get()
         }
@@ -131,11 +162,12 @@ object NativeHibp {
         fun tryPublish(
             token: RunToken,
             isUnlocked: Boolean,
+            currentEpoch: String,
             currentGen: Long,
             currentDataRevision: Long,
             onPublish: () -> Unit,
         ): PublishOutcome = synchronized(publishLock) {
-            if (!isUnlocked || currentGen != token.startGen) {
+            if (!isUnlocked || currentEpoch != token.startEpoch || currentGen != token.startGen) {
                 return PublishOutcome.STALE_SESSION
             }
             if (currentDataRevision != token.startDataRevision) {
@@ -160,8 +192,12 @@ object NativeHibp {
 
     val coordinator = AuditCoordinator()
 
-    /** Hitung SHA-1 uppercase 40-char hex dan zeroize buffer mutable sementara. */
-    internal fun sha1HexUpper(input: String): String {
+    /**
+     * Hitung SHA-1 dan ekstrak `(prefix5, suffix35)` langsung dari buffer `CharArray` mutable
+     * tanpa membuat `String` hex 40-karakter penuh. Buffer `bytes`, `hash`, dan `chars`
+     * di-zeroize di blok `finally`.
+     */
+    internal fun sha1PrefixAndSuffix(input: String): Pair<String, String> {
         val bytes = input.toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-1")
         val hash = try {
@@ -176,7 +212,7 @@ object NativeHibp {
                 chars[i * 2] = HEX_CHARS[v ushr 4]
                 chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
             }
-            return String(chars)
+            return Pair(String(chars, 0, 5), String(chars, 5, 35))
         } finally {
             Arrays.fill(hash, 0.toByte())
             Arrays.fill(chars, '\u0000')
@@ -191,14 +227,14 @@ object NativeHibp {
         val out = ArrayList<CandidateDigest>(candidates.size)
         for (c in candidates) {
             if (c.value.isEmpty()) continue
-            val full = sha1HexUpper(c.value)
+            val (prefix, suffix) = sha1PrefixAndSuffix(c.value)
             out.add(
                 CandidateDigest(
                     entryId = c.entryId,
                     entryTitle = c.entryTitle,
                     label = c.label,
-                    prefix = full.substring(0, 5),
-                    suffix = full.substring(5),
+                    prefix = prefix,
+                    suffix = suffix,
                 )
             )
         }

@@ -126,8 +126,8 @@ Pemindaian statis di `src/`, `native/`, dan `docs/hardening/PHASE_02_API_CONTRAC
 | `npm test` (Vitest) | PASS | 10 files, **137 passed**, 1 skipped (`importXml.test.ts`) |
 | `npm run build` | PASS | Vite production build sukses |
 | `npx cap sync android` + `node scripts/apply-native.mjs` | PASS | Kotlin sources, unit tests, dan androidTest tersalin bersih |
-| `./gradlew testDebugUnitTest --no-daemon` | PASS | **69/69 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 13/13, `NativeSecurityAuditTest`: 6/6) |
-| `./gradlew testReleaseUnitTest --no-daemon` | PASS | **69/69 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 13/13, `NativeSecurityAuditTest`: 6/6) |
+| `./gradlew testDebugUnitTest --no-daemon` | PASS | **73/73 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 17/17, `NativeSecurityAuditTest`: 6/6) |
+| `./gradlew testReleaseUnitTest --no-daemon` | PASS | **73/73 passed**, 0 failures, 0 errors, 0 skipped (`NativeHibpTest`: 17/17, `NativeSecurityAuditTest`: 6/6) |
 | `./gradlew assembleDebug --no-daemon` | PASS | APK debug berhasil dibangun |
 | `./gradlew bundleRelease --no-daemon` | PASS | AAB release lokal (unsigned) berhasil dibangun |
 | Static secret-boundary scan | PASS | 0 referensi kode aktif ke simbol usang/terlarang |
@@ -136,13 +136,15 @@ Pemindaian statis di `src/`, `native/`, dan `docs/hardening/PHASE_02_API_CONTRAC
 
 ---
 
-## 9. Changed File Inventory (CP-041.4 + Final Remediation: `23ed63b..0143247`)
+## 9. Changed File Inventory (CP-041.4 + Final Remediations)
 
 - **Added:**
   - `native/java/com/strongbox/vault/NativeHibp.kt`
   - `native/test/com/strongbox/vault/NativeHibpTest.kt`
   - `docs/hardening/PHASE_02_CP041_4_REPORT.md`
+  - `docs/hardening/cp041-4-source-evidence.zip`
 - **Modified:**
+  - `native/java/com/strongbox/vault/NativeVaultSession.kt`
   - `native/java/com/strongbox/vault/NativeSecurityAudit.kt`
   - `native/java/com/strongbox/vault/VaultDao.kt`
   - `native/java/com/strongbox/vault/NativeMergeEngine.kt`
@@ -180,3 +182,26 @@ git revert --no-commit 23ed63b..HEAD
 ```
 
 Tidak ada perubahan skema database maupun format kriptografi pada checkpoint ini.
+
+---
+
+## 12. Final P1 Remediation — Atomic Publication, `sessionEpoch` & Direct SHA-1 Slicing
+
+1. **Defect Confirmed:** Sebelumnya `VaultDbPlugin.runHibpBreachCheck()` membaca `isUnlocked()`, `currentGeneration()`, dan `currentAuditDataRevision()` di luar `NativeVaultSession.sessionLock` sebelum memanggil `tryPublish()`.
+2. **Atomic Publication Boundary (`NativeVaultSession.withAuditPublication`):**
+   - Urutan kunci tunggal tanpa inversi: `NativeVaultSession.sessionLock` → `NativeHibp.AuditCoordinator.publishLock`.
+   - Tidak ada jalur kode yang mengambil `sessionLock` sambil memegang `publishLock`.
+   - Seluruh mutasi DB (`saveEntry`, `deleteEntry`, `bulkDeleteEntries`, `NativeMergeEngine.mergeRemoteIntoLocal`) dan transisi sesi (`lock`, `unlock*`, `restore`, re-key, `wipe`) memegang `sessionLock` yang sama sehingga tidak dapat menyisip di antara validasi akhir dan publikasi persisten.
+   - I/O jaringan HTTPS tetap berjalan **sepenuhnya di luar** `sessionLock` dan `publishLock`.
+3. **Process Restart Freshness (`sessionEpoch`):**
+   - `NativeVaultSession` membangkitkan `sessionEpoch = UUID.randomUUID().toString()` unik per proses.
+   - `NativeHibp.isPersistedMetadataFresh(...)` mensyaratkan kecocokan `sessionEpoch`, `authGeneration`, dan `dataRevision`, mencegah tabrakan counter `0` setelah restart proses.
+4. **SHA-1 Temporary String Hardening (`sha1PrefixAndSuffix`):**
+   - `prepareDigests()` mengekstrak `String(chars, 0, 5)` dan `String(chars, 5, 35)` langsung dari buffer `CharArray` mutable tanpa pernah membuat `String` hex 40-karakter penuh. Buffer `bytes`, `hash`, dan `chars` di-zeroize di blok `finally`.
+5. **Deterministic Latch Regression Tests (`NativeHibpTest.kt` — 17/17 pass):**
+   - `databaseMutationBlocksDuringAtomicAuditPublication` (latch membuktikan mutasi DB terblokir selama `withAuditPublication`).
+   - `lockAttemptBlocksDuringAtomicAuditPublication` (latch membuktikan `lock()` terblokir selama `withAuditPublication`).
+   - `mutationImmediatelyBeforePublicationRejectsAtomically` (`STALE_DATA`).
+   - `sessionGenerationChangeBeforePublicationRejectsAtomically` (`STALE_SESSION`).
+   - `processSessionEpochChangeInvalidatesPersistedMetadataAndInFlightRun` (menolak counter `0/0` pasca-restart).
+   - `sha1PrefixAndSuffixMatchesKnownVector`, single-flight concurrency, dan pencegahan overwrite `STALE_RUN`.
