@@ -17,6 +17,9 @@ name: Build APK (LEGACY Capacitor 6 — uji perangkat saja)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-legacy:
     runs-on: ubuntu-latest

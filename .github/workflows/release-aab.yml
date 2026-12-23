@@ -10,6 +10,9 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -149,3 +152,7 @@ jobs:
         with:
           name: strongbox-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f android/app/release.jks
