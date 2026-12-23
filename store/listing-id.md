@@ -33,7 +33,7 @@ SEMUA YANG ANDA BUTUHKAN
 
 CADANGAN MILIK ANDA SENDIRI
 • Ekspor/impor file cadangan terenkripsi (.strongbox) — simpan di mana pun
-• Opsional: sinkron otomatis ke Google Drive Anda sendiri — yang diunggah hanya file terenkripsi
+• Opsional: cadangan & sinkron terjadwal ke folder pilihan Anda (SAF) — tanpa akun/OAuth; taruh di folder app cloud pilihan Anda jika ingin sinkron antar-perangkat
 • Tanpa akun Strongbox, tanpa langganan wajib
 
 PRIVASI ADALAH DESAIN, BUKAN JANJI
@@ -43,5 +43,5 @@ PRIVASI ADALAH DESAIN, BUKAN JANJI
 
 Bahasa: Indonesia & English.
 
-Izin yang digunakan: Internet (hanya untuk cek kebocoran opsional & backup Drive opsional), Biometrik (buka cepat), Layanan Autofill (isi otomatis).
+Izin yang digunakan: Internet (hanya untuk cek kebocoran opsional & verifikasi tautan situs/app), Biometrik (buka cepat), Layanan Autofill (isi otomatis).
 ```

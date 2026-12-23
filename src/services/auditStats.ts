@@ -1,57 +1,47 @@
-// Analisis keamanan vault yang dipakai bersama: layar Checkup + badge di tab bar.
-// Murah (satu query + estimasi lokal); di-cache oleh pemanggil, dihitung ulang
-// saat unlock dan setelah perubahan entri — bukan tiap render.
+// Analisis keamanan vault & HIBP k-anonymity native (CP-041.4).
+// Tidak ada password mentah, secret TOTP, hash penuh, sufiks, maupun prefix
+// yang masuk ke memori WebView.
 
 import { VaultRepository } from './VaultRepository';
-import { estimateStrength } from './passwordStrength';
-import { Preferences } from '@capacitor/preferences';
+import type { HibpCheckResponse, HibpStatus } from './db';
 
-export interface SecretRow { entryId: string; entryTitle: string; label: string; value: string }
+export type { HibpStatus, HibpCheckResponse };
+
+export interface AuditIssueItem { entryId: string; entryTitle: string; label: string }
 export interface AuditStats {
-  total: number;                          // jumlah field rahasia (kandidat password)
-  weak: SecretRow[];
-  reused: Array<SecretRow & { shared: number }>;
-  /** skor kesehatan 0–100 = entri aman / total entri unik */
+  total: number;
+  weak: AuditIssueItem[];
+  reused: Array<AuditIssueItem & { shared: number }>;
   score: number;
   safeCount: number;
   issueEntryCount: number;
-  rows: SecretRow[];
+  reusedGroupCount: number;
+  breachCheckAvailable: boolean;
+  breachStatus: HibpStatus;
+  breachedCount: number;
+  unavailableCount: number;
+  lastAuditAt: number | null;
 }
 
 export async function analyzeVault(): Promise<AuditStats> {
-  const rows = await VaultRepository.listSecretFields();
-  const weak = rows.filter((r) => estimateStrength(r.value).score === 0);
-
-  const byValue = new Map<string, SecretRow[]>();
-  for (const r of rows) {
-    const list = byValue.get(r.value) ?? [];
-    list.push(r); byValue.set(r.value, list);
-  }
-  const reused: Array<SecretRow & { shared: number }> = [];
-  for (const list of byValue.values()) {
-    const entryIds = new Set(list.map((r) => r.entryId));
-    if (entryIds.size > 1) for (const r of list) reused.push({ ...r, shared: entryIds.size });
-  }
-
-  const allEntries = new Set(rows.map((r) => r.entryId));
-  const issueEntries = new Set([...weak, ...reused].map((r) => r.entryId));
-  const safeCount = Math.max(0, allEntries.size - issueEntries.size);
-  const score = allEntries.size === 0 ? 100 : Math.round((safeCount / allEntries.size) * 100);
-
-  return { total: rows.length, weak, reused, score, safeCount, issueEntryCount: issueEntries.size, rows };
+  const s = await VaultRepository.getSecurityAuditSummary();
+  return {
+    total: s.total,
+    weak: s.weak.map((w) => ({ entryId: w.entryId, entryTitle: w.entryTitle, label: w.label })),
+    reused: s.reused.map((r) => ({ entryId: r.entryId, entryTitle: r.entryTitle, label: r.label, shared: r.shared })),
+    score: s.score,
+    safeCount: s.safeCount,
+    issueEntryCount: s.issueEntryCount,
+    reusedGroupCount: s.reusedGroupCount ?? 0,
+    breachCheckAvailable: s.breachCheckAvailable,
+    breachStatus: s.breachStatus ?? 'not_checked',
+    breachedCount: s.breachedCount ?? 0,
+    unavailableCount: s.unavailableCount ?? 0,
+    lastAuditAt: s.lastAuditAt ?? null,
+  };
 }
 
-// ── status cek kebocoran terakhir (untuk kartu pasif di Checkup + badge) ──
-
-const BREACH_KEY = 'vault.breachLast';
-export interface BreachStatus { time: number; found: number; checked: number }
-
-export async function getBreachStatus(): Promise<BreachStatus | null> {
-  const v = (await Preferences.get({ key: BREACH_KEY })).value;
-  if (!v) return null;
-  try { return JSON.parse(v) as BreachStatus; } catch { return null; }
-}
-
-export async function setBreachStatus(s: BreachStatus): Promise<void> {
-  await Preferences.set({ key: BREACH_KEY, value: JSON.stringify(s) });
+/** Jalankan pengecekan kebocoran HIBP k-anonymity native (opt-in eksplisit). */
+export async function runHibpCheck(): Promise<HibpCheckResponse> {
+  return VaultRepository.runHibpBreachCheck();
 }

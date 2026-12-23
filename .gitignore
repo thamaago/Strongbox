@@ -13,11 +13,22 @@ dist/
 *.aab
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.strongbox
+*.db
+*.sqlite
+*.sqlite3
+google-services.json
+credentials.json
 local.properties
 
 # misc
 .DS_Store
 *.log
 .env
+.env.*
 .idea/
 .vscode/

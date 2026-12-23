@@ -65,36 +65,42 @@ class LocalBackupPlugin : Plugin() {
         fun writeBackupZip(ctx: Context, os: java.io.OutputStream): JSONObject {
             val dbFile = ctx.getDatabasePath(FILE)
             if (!dbFile.exists()) throw RuntimeException("no_local_db")
-            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val sha = sha256File(dbFile)
-            val ts = System.currentTimeMillis()
-            ZipOutputStream(os).use { zip ->
-                val meta = JSONObject().put("version", 1).put("sha256", sha).put("ts", ts)
-                prefs.getString("vault.salt", null)?.let { meta.put("salt", it) }
-                prefs.getString("vault.wrapPw", null)?.let { meta.put("wrapPw", it) }
-                prefs.getString("vault.kdf", null)?.let { meta.put("kdf", it) }
-                zip.putNextEntry(ZipEntry("meta.json"))
-                zip.write(meta.toString().toByteArray()); zip.closeEntry()
-
-                zip.putNextEntry(ZipEntry(FILE))
-                dbFile.inputStream().use { input ->
-                    val buf = ByteArray(8192); var n: Int
-                    while (input.read(buf).also { n = it } >= 0) zip.write(buf, 0, n)
-                }
-                zip.closeEntry()
+            val snap = File(dbFile.parentFile, "$FILE.snap")
+            val sha = try {
+                NativeVaultSession.createVerifiedSnapshot(ctx, snap)
+            } catch (e: Exception) {
+                snap.delete()
+                throw e
             }
-            return JSONObject().put("sha256", sha).put("ts", ts)
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val ts = System.currentTimeMillis()
+            try {
+                ZipOutputStream(os).use { zip ->
+                    val meta = JSONObject()
+                        .put("version", BackupVerifier.BACKUP_FORMAT_VERSION)
+                        .put("sha256", sha)
+                        .put("ts", ts)
+                    prefs.getString("vault.salt", null)?.let { meta.put("salt", it) }
+                    prefs.getString("vault.wrapPw", null)?.let { meta.put("wrapPw", it) }
+                    prefs.getString("vault.kdf", null)?.let { meta.put("kdf", it) }
+                    zip.putNextEntry(ZipEntry("meta.json"))
+                    zip.write(meta.toString().toByteArray(Charsets.UTF_8)); zip.closeEntry()
+
+                    zip.putNextEntry(ZipEntry(FILE))
+                    snap.inputStream().use { input ->
+                        val buf = ByteArray(8192); var n: Int
+                        while (input.read(buf).also { n = it } >= 0) zip.write(buf, 0, n)
+                    }
+                    zip.closeEntry()
+                }
+                return JSONObject().put("sha256", sha).put("ts", ts)
+            } finally {
+                snap.delete()
+            }
         }
 
         /** SHA-256 streaming (hemat RAM — app.db tak pernah ditahan utuh di memori). */
-        private fun sha256File(file: File): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(8192); var n: Int
-                while (input.read(buf).also { n = it } >= 0) md.update(buf, 0, n)
-            }
-            return md.digest().joinToString("") { "%02x".format(it) }
-        }
+        private fun sha256File(file: File): String = BackupVerifier.sha256File(file)
 
         /** Cari docId anak dari folder SAF berdasarkan nama persis. */
         private fun findChildDocId(resolver: android.content.ContentResolver, tree: Uri, name: String): String? {
@@ -110,9 +116,8 @@ class LocalBackupPlugin : Plugin() {
 
         /**
          * Terapkan ZIP cadangan (app.db + meta.json) dari stream ke DB lokal.
-         * Dipakai bersama oleh impor manual (onImportResult) dan syncPull —
-         * satu jalur verifikasi integritas + pemulihan kunci, tidak diduplikasi.
-         * @return JSONObject {size, time}
+         * Memvalidasi versi backup, checksum SHA-256, ukuran minimum SQLite, dan
+         * mengganti DB secara atomik dengan rollback `app.db.prerestore`.
          */
         fun applyBackupZip(ctx: Context, input: java.io.InputStream): JSONObject {
             val dbFile = ctx.getDatabasePath(FILE)
@@ -120,39 +125,55 @@ class LocalBackupPlugin : Plugin() {
             val tmp = File(dbFile.parentFile, "$FILE.import")
             var computedSha: String? = null
             var meta: JSONObject? = null
-            ZipInputStream(input).use { zip ->
-                val buf = ByteArray(8192)
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    when (entry.name) {
-                        FILE -> {
-                            val md = MessageDigest.getInstance("SHA-256")
-                            tmp.outputStream().use { out ->
-                                var n: Int
-                                while (zip.read(buf).also { n = it } >= 0) { md.update(buf, 0, n); out.write(buf, 0, n) }
+            try {
+                ZipInputStream(input).use { zip ->
+                    val buf = ByteArray(8192)
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        when (entry.name) {
+                            FILE -> {
+                                val md = MessageDigest.getInstance("SHA-256")
+                                java.io.FileOutputStream(tmp).use { out ->
+                                    var n: Int
+                                    while (zip.read(buf).also { n = it } >= 0) {
+                                        if (n > 0) {
+                                            md.update(buf, 0, n)
+                                            out.write(buf, 0, n)
+                                        }
+                                    }
+                                    out.flush()
+                                    out.fd.sync()
+                                }
+                                computedSha = md.digest().joinToString("") { "%02x".format(it) }
                             }
-                            computedSha = md.digest().joinToString("") { "%02x".format(it) }
+                            "meta.json" -> meta = JSONObject(String(zip.readBytes(), Charsets.UTF_8))
                         }
-                        "meta.json" -> meta = JSONObject(String(zip.readBytes()))
+                        entry = zip.nextEntry
                     }
-                    entry = zip.nextEntry
                 }
+                if (!tmp.exists() || tmp.length() < BackupVerifier.MIN_SQLITE_BYTES) {
+                    throw RuntimeException("invalid_backup")
+                }
+                val m = meta ?: throw RuntimeException("missing_meta")
+                val version = m.optInt("version", -1)
+                if (!BackupVerifier.isValidBackupMetaVersion(version)) {
+                    throw RuntimeException("unsupported_backup_version")
+                }
+                val expected = m.optString("sha256", "")
+                if (!BackupVerifier.isValidSha256Hex(expected) || !computedSha.equals(expected, ignoreCase = true)) {
+                    throw RuntimeException("integrity_check_failed")
+                }
+                val salt = m.optString("salt").ifEmpty { null }
+                val wrapPw = m.optString("wrapPw").ifEmpty { null }
+                val kdf = m.optString("kdf").ifEmpty { null }
+                val finalSize = NativeVaultSession.replaceDatabaseWithAtomicRollback(
+                    ctx, tmp, expected.lowercase(), salt, wrapPw, kdf
+                )
+                return JSONObject().put("size", finalSize)
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
             }
-            if (!tmp.exists()) throw RuntimeException("invalid_backup")
-            val expected = meta?.optString("sha256")?.ifEmpty { null }
-            if (expected != null && computedSha != expected) { tmp.delete(); throw RuntimeException("integrity_check_failed") }
-            if (!tmp.renameTo(dbFile)) { tmp.copyTo(dbFile, overwrite = true); tmp.delete() }
-
-            meta?.let { m ->
-                val ed = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                m.optString("salt").ifEmpty { null }?.let { ed.putString("vault.salt", it) }
-                m.optString("wrapPw").ifEmpty { null }?.let { ed.putString("vault.wrapPw", it) }
-                m.optString("kdf").ifEmpty { null }?.let { ed.putString("vault.kdf", it) }
-                ed.putString("vault.setupDone", "1").putString("vault.migratedV2", "1")
-                ed.remove("vault.wrapBio") // biometrik per-perangkat
-                ed.apply()
-            }
-            return JSONObject().put("size", dbFile.length())
         }
 
         /** Tulis/timpa berkas sinkron tunggal di folder SAF. @return {sha256,ts} atau null bila folder belum dipilih. */
@@ -263,7 +284,7 @@ class LocalBackupPlugin : Plugin() {
                 } ?: run { call.reject("open_failed"); return@Thread }
 
                 call.resolve(JSObject().put("ok", true).put("size", dbFile.length()).put("time", System.currentTimeMillis()))
-            } catch (e: Exception) { call.reject("export_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("export_failed") }
         }.start()
     }
 
@@ -290,9 +311,9 @@ class LocalBackupPlugin : Plugin() {
             // tulis cadangan pertama langsung sebagai konfirmasi
             Thread {
                 try { runAutoLocal(context); call.resolve(autoStatusObj()) }
-                catch (e: Exception) { call.reject("auto_failed: ${e.message}") }
+                catch (_: Exception) { call.reject("auto_failed") }
             }.start()
-        } catch (e: Exception) { call.reject("persist_failed: ${e.message}") }
+        } catch (_: Exception) { call.reject("persist_failed") }
     }
 
     @PluginMethod
@@ -326,7 +347,7 @@ class LocalBackupPlugin : Plugin() {
             try {
                 if (runAutoLocal(context)) call.resolve(autoStatusObj())
                 else call.reject("no_folder")
-            } catch (e: Exception) { call.reject("auto_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("auto_failed") }
         }.start()
     }
 
@@ -350,7 +371,7 @@ class LocalBackupPlugin : Plugin() {
                     ?: return@Thread call.reject("open_failed")
                 val r = input.use { applyBackupZip(context, it) }
                 call.resolve(JSObject().put("ok", true).put("size", r.getLong("size")))
-            } catch (e: Exception) { call.reject("import_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("import_failed") }
         }.start()
     }
 
@@ -392,7 +413,7 @@ class LocalBackupPlugin : Plugin() {
                     }
                 }
                 call.resolve(JSObject().put("configured", true).put("exists", false))
-            } catch (e: Exception) { call.reject("meta_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("meta_failed") }
         }.start()
     }
 
@@ -403,7 +424,7 @@ class LocalBackupPlugin : Plugin() {
                 val r = runAutoSyncPush(context) ?: return@Thread call.reject("no_folder")
                 call.resolve(JSObject().put("ok", true)
                     .put("time", r.getLong("ts")).put("sha256", r.getString("sha256")))
-            } catch (e: Exception) { call.reject("sync_push_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("sync_push_failed") }
         }.start()
     }
 
@@ -426,7 +447,7 @@ class LocalBackupPlugin : Plugin() {
                 AutofillDiagnostics.log(context, "restore", "syncPull OK: app.db dipulihkan=${r.getLong("size")}B")
                 call.resolve(JSObject().put("ok", true).put("size", r.getLong("size"))
                     .put("time", System.currentTimeMillis()))
-            } catch (e: Exception) { call.reject("sync_pull_failed: ${e.message}") }
+            } catch (_: Exception) { call.reject("sync_pull_failed") }
         }.start()
     }
 
@@ -450,33 +471,69 @@ class LocalBackupPlugin : Plugin() {
                     ?: return@Thread call.reject("no_remote_backup")
                 val doc = DocumentsContract.buildDocumentUriUsingTree(tree, id)
                 val outDir = File(context.filesDir, "merge").also { it.mkdirs() }
+                val tmp = File(outDir, "remote.db.tmp")
                 val out = File(outDir, "remote.db")
                 var meta: JSONObject? = null
+                var computedSha: String? = null
                 var wrote = false
-                resolver.openInputStream(doc)?.use { input ->
-                    ZipInputStream(input).use { zip ->
-                        val buf = ByteArray(8192)
-                        var e = zip.nextEntry
-                        while (e != null) {
-                            when (e.name) {
-                                FILE -> {
-                                    out.outputStream().use { o ->
-                                        var n: Int
-                                        while (zip.read(buf).also { n = it } >= 0) o.write(buf, 0, n)
+                try {
+                    resolver.openInputStream(doc)?.use { input ->
+                        ZipInputStream(input).use { zip ->
+                            val buf = ByteArray(8192)
+                            var e = zip.nextEntry
+                            while (e != null) {
+                                when (e.name) {
+                                    FILE -> {
+                                        val md = MessageDigest.getInstance("SHA-256")
+                                        java.io.FileOutputStream(tmp).use { o ->
+                                            var n: Int
+                                            while (zip.read(buf).also { n = it } >= 0) {
+                                                if (n > 0) {
+                                                    md.update(buf, 0, n)
+                                                    o.write(buf, 0, n)
+                                                }
+                                            }
+                                            o.flush()
+                                            o.fd.sync()
+                                        }
+                                        computedSha = md.digest().joinToString("") { "%02x".format(it) }
+                                        wrote = true
                                     }
-                                    wrote = true
+                                    "meta.json" -> meta = JSONObject(String(zip.readBytes(), Charsets.UTF_8))
                                 }
-                                "meta.json" -> meta = JSONObject(String(zip.readBytes()))
+                                e = zip.nextEntry
                             }
-                            e = zip.nextEntry
                         }
+                    } ?: return@Thread call.reject("open_failed")
+                    if (!wrote || tmp.length() < BackupVerifier.MIN_SQLITE_BYTES) {
+                        tmp.delete()
+                        return@Thread call.reject("invalid_backup")
                     }
-                } ?: return@Thread call.reject("open_failed")
-                if (!wrote) { out.delete(); return@Thread call.reject("invalid_backup") }
-                call.resolve(JSObject().put("path", out.absolutePath)
-                    .put("ts", meta?.optLong("ts") ?: 0L)
-                    .put("sha256", meta?.optString("sha256") ?: ""))
-            } catch (e: Exception) { call.reject("stage_failed: ${e.message}") }
+                    val m = meta ?: run {
+                        tmp.delete()
+                        return@Thread call.reject("missing_meta")
+                    }
+                    if (!BackupVerifier.isValidBackupMetaVersion(m.optInt("version", -1))) {
+                        tmp.delete()
+                        return@Thread call.reject("unsupported_backup_version")
+                    }
+                    val expectedSha = m.optString("sha256", "")
+                    if (!BackupVerifier.isValidSha256Hex(expectedSha) || !computedSha.equals(expectedSha, ignoreCase = true)) {
+                        tmp.delete()
+                        return@Thread call.reject("integrity_check_failed")
+                    }
+                    if (!tmp.renameTo(out)) {
+                        BackupVerifier.copyFileAtomicWithSync(tmp, out)
+                        tmp.delete()
+                    }
+                    call.resolve(JSObject()
+                        .put("ts", m.optLong("ts", 0L))
+                        .put("sha256", expectedSha))
+                } catch (_: Exception) {
+                    tmp.delete()
+                    call.reject("stage_failed")
+                }
+            } catch (_: Exception) { call.reject("stage_failed") }
         }.start()
     }
 

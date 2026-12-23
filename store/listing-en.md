@@ -33,7 +33,7 @@ EVERYTHING YOU NEED
 
 BACKUPS THAT BELONG TO YOU
 • Export/import an encrypted backup file (.strongbox) — store it anywhere
-• Optional: auto-sync to your own Google Drive — only the encrypted file is uploaded
+• Optional: scheduled backup & sync to a folder you choose (SAF) — no sign-in or OAuth; place it inside any cloud app folder if you want cross-device sync
 • No Strongbox account, no forced subscription
 
 PRIVACY BY DESIGN, NOT BY PROMISE
@@ -43,5 +43,5 @@ PRIVACY BY DESIGN, NOT BY PROMISE
 
 Languages: English & Indonesian.
 
-Permissions used: Internet (only for the optional breach check & optional Drive backup), Biometrics (quick unlock), Autofill service.
+Permissions used: Internet (only for the optional breach check & app/domain link verification), Biometrics (quick unlock), Autofill service.
 ```

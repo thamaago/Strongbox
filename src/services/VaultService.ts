@@ -2,7 +2,7 @@ import { Preferences } from '@capacitor/preferences';
 import { App as CapacitorApp } from '@capacitor/app';
 import { VaultCrypto } from './vaultCrypto';
 import { LocalBackup, BackupState } from './localBackup';
-import { Db } from './db';
+import { VaultDb } from './db';
 
 /**
  * VaultService — orkestrasi tingkat tinggi di sisi JS.
@@ -35,9 +35,6 @@ const KEYS = {
   recWrap: 'vault.recWrap',
   recKdf: 'vault.recKdf',
 } as const;
-
-// Old v2.0 prefs (untuk migrasi)
-const V2 = { prefsFile: 'MY_SHARED_PREF', passwordKey: 'password' };
 
 const DEFAULT_AUTOLOCK_MS = 90_000; // 90 dtk idle → lock
 
@@ -80,8 +77,6 @@ class VaultServiceImpl {
     await Preferences.set({ key: KEYS.wrapPw, value: r.wrapPw });
     await Preferences.set({ key: KEYS.kdf, value: r.kdf });
     await Preferences.set({ key: KEYS.setupDone, value: '1' });
-    // r.sqlcipherKeyHex → serahkan ke DB helper untuk CREATE app.db.
-    await this.openDatabase(r.sqlcipherKeyHex);
     this.armBindings();
     this.resetIdleTimer();
     this.emit(true);
@@ -94,8 +89,7 @@ class VaultServiceImpl {
     const wrapPw = (await Preferences.get({ key: KEYS.wrapPw })).value;
     const kdf = (await Preferences.get({ key: KEYS.kdf })).value;
     if (!salt || !wrapPw || !kdf) throw new Error('vault_not_setup');
-    const r = await VaultCrypto.unlockWithPassword({ password, salt, wrapPw, kdf });
-    await this.openDatabase(r.sqlcipherKeyHex);
+    await VaultCrypto.unlockWithPassword({ password, salt, wrapPw, kdf });
     this.armBindings();
     this.resetIdleTimer();
     this.emit(true);
@@ -105,8 +99,7 @@ class VaultServiceImpl {
     const wrapBio = (await Preferences.get({ key: KEYS.wrapBio })).value;
     if (!wrapBio) throw new Error('biometric_not_enabled');
     try {
-      const r = await VaultCrypto.unlockWithBiometric({ wrapBio });
-      await this.openDatabase(r.sqlcipherKeyHex);
+      await VaultCrypto.unlockWithBiometric({ wrapBio });
       this.armBindings();
       this.resetIdleTimer();
       this.emit(true);
@@ -221,19 +214,9 @@ class VaultServiceImpl {
    * atau diminta ke pengguna bila prefs sudah bersih).
    */
   async migrateFromV2(oldMasterPassword: string): Promise<void> {
-    const r = await VaultCrypto.migrateFromV2({ oldMasterPassword });
-    // DB helper native: buka app.db dgn password lama, lalu PRAGMA rekey ke r.rekeyToHex.
-    await this.rekeyDatabase(oldMasterPassword, r.rekeyToHex);
-    await Preferences.set({ key: KEYS.salt, value: r.salt });
-    await Preferences.set({ key: KEYS.wrapPw, value: r.wrapPw });
-    await Preferences.set({ key: KEYS.kdf, value: r.kdf });
-    await Preferences.set({ key: KEYS.setupDone, value: '1' });
-    await Preferences.set({ key: KEYS.migratedV2, value: '1' });
-    // PENTING: hapus password mentah dari prefs v2.0.
-    await this.eraseV2Password();
-    // Buka DB dgn DEK baru SEBELUM masuk UI terbuka (rekey hanya memakai koneksi
-    // sementara lalu menutupnya — tanpa ini, query pertama Dashboard gagal).
-    await this.openDatabase(r.rekeyToHex);
+    await VaultCrypto.migrateFromV2({ oldMasterPassword });
+    this.armBindings();
+    this.resetIdleTimer();
     this.emit(true);
   }
 
@@ -266,8 +249,7 @@ class VaultServiceImpl {
     const wrap = (await Preferences.get({ key: KEYS.recWrap })).value;
     const kdf = (await Preferences.get({ key: KEYS.recKdf })).value;
     if (!salt || !wrap || !kdf) throw new Error('no_recovery_key');
-    const r = await VaultCrypto.unlockWithRecovery({ recoveryKey, salt, wrap, kdf });
-    await this.openDatabase(r.sqlcipherKeyHex);
+    await VaultCrypto.unlockWithRecovery({ recoveryKey, salt, wrap, kdf });
     this.emit(true);
   }
 
@@ -286,7 +268,7 @@ class VaultServiceImpl {
   /** Cadangkan: pastikan file DB konsisten, lalu timpa berkas sinkron di folder SAF. */
   async backupNow(): Promise<{ time: number }> {
     if (!(await this.isUnlocked())) throw new Error('vault_locked');
-    await Db.flush();
+    await VaultDb.flush().catch(() => { /* non-WAL: noop */ });
     const r = await LocalBackup.syncPush();
     await Preferences.set({ key: KEYS.lastBackup, value: String(r.time) });
     await Preferences.set({ key: KEYS.lastBackupStatus, value: 'ok' });
@@ -340,7 +322,7 @@ class VaultServiceImpl {
   // ── backup file lokal ──
   async exportLocal(): Promise<{ size: number; time: number }> {
     if (!(await this.isUnlocked())) throw new Error('vault_locked');
-    await Db.flush();
+    await VaultDb.flush().catch(() => { /* non-WAL: noop */ });
     const r = await LocalBackup.export({
       filename: `strongbox-backup-${new Date().toISOString().slice(0, 10)}.strongbox`,
     });
@@ -358,23 +340,10 @@ class VaultServiceImpl {
   }
 
   // ───────────────── jembatan DB (native) ─────────────────
-  // Terhubung ke plugin SQLCipher native via modul Db. Kunci (DEK hex) hanya
-  // transit satu panggilan; tidak ditahan di state.
+  // Pembukaan & kunci SQLCipher dimiliki penuh oleh NativeVaultSession.
 
-  private async openDatabase(sqlcipherKeyHex: string): Promise<void> {
-    await Db.open(sqlcipherKeyHex);
-  }
   private async closeDatabase(): Promise<void> {
-    await Db.close();
-  }
-  private async rekeyDatabase(oldPw: string, newKeyHex: string): Promise<void> {
-    await Db.rekey(oldPw, newKeyHex);
-  }
-  private async eraseV2Password(): Promise<void> {
-    // Hapus entri "password" mentah dari prefs v2.0 (MY_SHARED_PREF).
-    // Capacitor Preferences memakai file default; untuk file legacy spesifik,
-    // gunakan plugin LegacyPrefs kecil. Di sini kita best-effort via Preferences.
-    try { await Preferences.remove({ key: V2.passwordKey }); } catch { /* noop */ }
+    await VaultCrypto.lock();
   }
 }
 
