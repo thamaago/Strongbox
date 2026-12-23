@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Internet hanya untuk sinkronisasi Drive opsional. -->
+    <!-- Internet hanya untuk cek kebocoran opsional (HIBP k-anonymity) & verifikasi Digital Asset Links. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- TIDAK ada READ/WRITE_EXTERNAL_STORAGE: vault & cadangan tetap di sandbox. -->

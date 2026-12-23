@@ -1,6 +1,6 @@
 # Kebijakan Privasi Strongbox / Strongbox Privacy Policy
 
-*Berlaku sejak / Effective: [ISI TANGGAL PUBLISH]* · *Kontak / Contact: [EMAIL ANDA]*
+*Berlaku sejak / Effective: 31 Desember 2026 (December 31, 2026)* · *Kontak / Contact: tmdigitalshop.id@gmail.com*
 
 ---
 
@@ -15,18 +15,21 @@ Tidak ada. Strongbox tidak memiliki akun pengguna, tidak memuat iklan, tidak mem
 Kredensial, catatan, dan pengaturan Anda disimpan secara lokal dalam basis data terenkripsi (SQLCipher, AES-256). Kunci enkripsi diturunkan dari master password Anda menggunakan Argon2id dan tidak pernah meninggalkan perangkat. Bila buka-cepat biometrik diaktifkan, kunci pembungkus tambahan disimpan di Android Keystore milik perangkat Anda.
 
 ### 3. Fitur opsional yang menggunakan jaringan
-Strongbox bekerja sepenuhnya offline. Dua fitur opsional berikut menggunakan internet **hanya bila Anda menjalankannya**:
+Strongbox bekerja sepenuhnya offline. Fitur jaringan bersifat **opsional** dan hanya berjalan saat Anda memicunya:
 
-- **Cek kebocoran sandi** — menggunakan API Have I Been Pwned dengan model k-anonymity: hanya 5 karakter pertama dari hash SHA-1 sandi yang dikirim. Sandi Anda, hash lengkapnya, maupun identitas Anda tidak pernah dikirim. Hasilnya diproses sesaat di perangkat dan tidak disimpan oleh kami.
-- **Cadangan Google Drive** — bila Anda masuk dengan akun Google Anda sendiri, aplikasi mengunggah **hanya file brankas yang sudah terenkripsi** ke Drive Anda. Kami tidak dapat membaca isinya dan tidak memiliki akses ke akun Google Anda. Login ditangani oleh layanan Google di perangkat.
+- **Cek kebocoran sandi (opsional)** — menggunakan API Have I Been Pwned dengan model k-anonymity langsung dari lapisan native: hanya 5 karakter pertama dari hash SHA-1 sandi yang dikirim melalui HTTPS. Sandi Anda, hash lengkapnya, maupun identitas Anda tidak pernah dikirim. Hasilnya diproses di perangkat dan hanya metadata status audit non-rahasia yang disimpan lokal.
+- **Verifikasi tautan aplikasi/situs (Digital Asset Links)** — bila diperlukan untuk verifikasi sumber Autofill/kredensial terhadap domain web terkait.
+
+**Cadangan & sinkronisasi folder pilihan pengguna (SAF):**
+Strongbox tidak memiliki fitur login Google maupun integrasi OAuth. Cadangan terenkripsi (`.strongbox`) ditulis hanya ke **folder lokal atau folder aplikasi cloud yang Anda pilih sendiri** melalui dialog sistem Android (Storage Access Framework / SAF). Bila Anda memilih folder yang dikelola aplikasi pihak ketiga (mis. Google Drive, Dropbox, OneDrive, Nextcloud, atau Syncthing), sinkronisasi jaringan sepenuhnya ditangani oleh aplikasi tersebut sesuai kebijakan privasinya.
 
 ### 4. Izin aplikasi
-- **Internet**: hanya untuk dua fitur opsional di atas.
-- **Biometrik**: buka-cepat dengan sidik jari; data biometrik ditangani sistem Android, tidak pernah diakses aplikasi.
+- **Internet**: hanya untuk cek kebocoran sandi opsional (HIBP k-anonymity) dan verifikasi Digital Asset Links.
+- **Biometrik**: buka-cepat dengan sidik jari/biometrik; data biometrik ditangani sistem Android, tidak pernah diakses aplikasi.
 - **Layanan Autofill**: mengisi kredensial di aplikasi/situs lain atas perintah Anda; pencocokan paket/domain terjadi di perangkat.
 
 ### 5. Penghapusan data
-Seluruh data dapat dihapus kapan saja dengan fitur "Reset vault" di aplikasi atau dengan mencopot pemasangan aplikasi. Cadangan di Google Drive Anda dapat dihapus langsung dari Drive.
+Seluruh data di perangkat dapat dihapus kapan saja dengan fitur "Reset vault" di aplikasi atau dengan mencopot pemasangan aplikasi. File cadangan `.strongbox` yang Anda simpan di folder pilihan (lokal atau layanan cloud pihak ketiga) dapat Anda hapus langsung dari folder tersebut.
 
 ### 6. Anak-anak
 Aplikasi ini tidak ditujukan untuk anak di bawah 13 tahun dan tidak mengumpulkan data dari siapa pun, termasuk anak-anak.
@@ -47,18 +50,21 @@ None. Strongbox has no user accounts, shows no ads, uses no analytics or tracker
 Your credentials, notes, and settings are stored locally in an encrypted database (SQLCipher, AES-256). The encryption key is derived from your master password using Argon2id and never leaves the device. If biometric quick-unlock is enabled, an additional wrapping key is held in your device's Android Keystore.
 
 ### 3. Optional network features
-Strongbox works fully offline. Two optional features use the internet **only when you run them**:
+Strongbox works fully offline. Network features are **optional** and only run when triggered:
 
-- **Password breach check** — uses the Have I Been Pwned API with the k-anonymity model: only the first 5 characters of a password's SHA-1 hash are sent. Your password, its full hash, and your identity are never transmitted. Results are processed ephemerally on-device and are not stored by us.
-- **Google Drive backup** — if you sign in with your own Google account, the app uploads **only the already-encrypted vault file** to your Drive. We cannot read it and have no access to your Google account. Sign-in is handled by Google services on the device.
+- **Password breach check (optional)** — uses the Have I Been Pwned API with the k-anonymity model directly from native code: only the first 5 characters of a password's SHA-1 hash are sent over HTTPS. Your password, its full hash, and your identity are never transmitted. Results are processed on-device and only non-secret audit status metadata is stored locally.
+- **App/website link verification (Digital Asset Links)** — used when verifying Autofill/credential sources against associated web domains.
+
+**User-chosen folder backup & sync (SAF):**
+Strongbox has no Google sign-in or OAuth integration. Encrypted backups (`.strongbox`) are written only to a **local folder or cloud-synced folder you explicitly choose** through Android's system picker (Storage Access Framework / SAF). If you choose a folder managed by a third-party app (e.g., Google Drive, Dropbox, OneDrive, Nextcloud, or Syncthing), any network transfer is handled by that app under its own privacy policy.
 
 ### 4. App permissions
-- **Internet**: only for the two optional features above.
-- **Biometrics**: fingerprint quick-unlock; biometric data is handled by Android and never accessed by the app.
+- **Internet**: only for the optional password breach check (HIBP k-anonymity) and Digital Asset Links verification.
+- **Biometrics**: fingerprint/biometric quick-unlock; biometric data is handled by Android and never accessed by the app.
 - **Autofill service**: fills credentials into other apps/sites at your request; package/domain matching happens on-device.
 
 ### 5. Data deletion
-All data can be erased at any time via "Reset vault" in the app or by uninstalling it. Backups in your Google Drive can be deleted directly from Drive.
+All on-device data can be erased at any time via "Reset vault" in the app or by uninstalling it. Encrypted `.strongbox` backup files saved to your chosen folder (local or third-party cloud) can be deleted directly from that folder.
 
 ### 6. Children
 The app is not directed at children under 13 and collects no data from anyone, including children.
